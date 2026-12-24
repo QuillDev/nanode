@@ -1,40 +1,40 @@
 # nanode
 
-A single-PC Windows x64 worker for 1000 × 1000 stills and silent H.264 clips at 24 fps. Open `nanode.exe`, confirm the displayed device ID with the queue operator, then leave it open or minimized. Chrome can stay closed. Pause persists across launches. A foreground fullscreen app pauses frame submission until you switch back. Closing nanode stops the worker.
+Draws one avatar on a Windows PC's graphics card, for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`). Blood's window library contains C.
 
-## Build for your queue
+- `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
+- `nanode` is the app: pairing, rendering, the window and the tray icon.
+- `queue` and `server` are the queue, its website and its commands.
+- `live` is a window that shows her moving.
 
-Use a dedicated HTTPS origin you control. Supply your own trusted, self-contained `model.vrm` matching the rig in `app/motion.js`. No model ships here. The build embeds the origin, model size and SHA-256, not the model or a credential. Changing the origin or model requires a new build.
+Blood's TLS and cryptography are unaudited.
 
-On Linux with Bun, Rust, LLVM and cargo-xwin installed:
+## Build the app
+
+No model ships here. The app downloads the queue's once it is paired. You need Blood, LLVM and the Windows SDK from `xwin`.
 
 ```sh
-export NANODE_ORIGIN=https://render.example.org
-./build.sh
+NANODE_ORIGIN=https://render.example.org ./build.sh
 ```
 
-The binary is `target/x86_64-pc-windows-msvc/release/nanode.exe`. Windows needs a recent Edge WebView2 runtime, WebGL 2 and, for video, a WebCodecs H.264 encoder. The worker requests the high-performance GPU. Check the adapter name after the first render.
+This makes `target/nanode.exe`. Windows needs a Vulkan driver and the Visual C++ runtime.
 
 ## Run the queue
 
-Use Node.js 26. Run the server and CLI from the same private working directory with the same model. Keep `worker-state/` private. Set `NANODE_ORIGIN` as above. The server listens on loopback only. Terminate TLS at a reverse proxy, preserve the original host, forward only `/render/v1/`, cap requests at 16 MiB and rate-limit public traffic. Do not log cookies, lease headers or request bodies. Serve no other content on this origin.
-
 ```sh
-node server.mjs 8843
+blood build server -o target/nanode
+export NANODE_ORIGIN=https://render.example.org
+target/nanode serve 8843
 ```
 
-Pair only the ID the owner reads from their own PC and confirms privately. A pending ID expires after ten minutes. The ID cannot retrieve work. The server issues a separate random credential in a secure, HTTP-only, host-only cookie in the worker's own WebView2 profile, and stores only its hash. One profile can be approved at a time. This is not hardware attestation. Revoke before replacing a PC or if the profile is compromised.
+Run it from a private folder holding your own `model.vrm`, which must match the rig in `stage/rig.blood`, and a copy of `site/`. It keeps its data in `worker-state/` and listens on loopback only. Put a reverse proxy with HTTPS in front that keeps the host, allows requests up to 16 MiB and limits how often strangers may ask. Serve nothing else on that origin, and don't log cookies, `X-Lease` or bodies.
+
+From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke`, `add CLIP [--frame N]` and `get ID`.
+
+One PC is paired at a time, by the ID its window shows. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
+
+## Test
 
 ```sh
-node queue.mjs status
-node queue.mjs approve XXXX-XXXX-XXXX
-node queue.mjs add wave --frame 35
-node queue.mjs add twirl
-node queue.mjs status
-node queue.mjs get 1
-node queue.mjs revoke
+blood test queue && blood test server
 ```
-
-Only the local CLI can approve, revoke, enqueue or export results. `get` writes a PNG or MP4 under `worker-state/`. Jobs select a built-in clip and optionally a zero-based motion frame. No remote code, URLs or file paths are accepted. The server receives pause state, the render and the adapter label, not foreground window titles or screen contents. An interrupted job can be claimed again once its 90-second lease expires. Revocation cancels the lease immediately.
-
-Run `node --test queue.test.mjs` without a real model or a running queue. Third-party rendering and Windows notices are in `app/vendor/` and embedded in the executable.
