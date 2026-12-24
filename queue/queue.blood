@@ -25,7 +25,7 @@ pub struct Refused { pub code: u16 }
 
 @derive(sql.Row)
 struct Device { id: str, approved: i64, created: i64 }
-@derive(sql.Row)
+@derive(sql.Row, std.Json)
 pub struct Job { pub id: i64, pub clip: str, pub frame: Option<i64>, pub lease: str }
 @derive(sql.Row)
 struct Held { status: str, frame: Option<i64>, expires: Option<i64> }
@@ -34,7 +34,14 @@ pub struct Hello { pub id: str, pub paired: bool, pub secret: str }
 @derive(Copy, Eq)
 pub enum Beat { Busy, Paused, Fullscreen }
 
-pub fn prepare() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
+@derive(sql.Row)
+struct Column { name: str }
+/// Makes the tables, and brings an older queue up to date.
+pub fn prepare() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+    for c in sql"PRAGMA table_info(devices)".query_as<Column>()? { if c.name == "gpu" { return } }
+    sql.exec_script("ALTER TABLE devices ADD COLUMN gpu TEXT")?
+}
 
 fn hex(bytes: [u8], digits: [u8]) -> str {
     let out = std.bytes.Bytes.new()
@@ -89,8 +96,11 @@ pub fn revoke() needs { sql.Db } fails { sql.Error } {
     }?
 }
 
-pub fn add(clip: str, frame: Option<i64>) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT INTO jobs (clip, frame) VALUES ($clip, $frame)".exec()?
+@derive(sql.Row)
+struct Added { id: i64 }
+/// Queues a clip, or one frame of it, and returns the job's number.
+pub fn add(clip: str, frame: Option<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO jobs (clip, frame) VALUES ($clip, $frame) RETURNING id".returning_one<Added>()?.id
 }
 
 fn seen(tx: sql.Tx, secret: str, state: str, now: i64) needs { sql.Db } fails { sql.Error, Refused } {
@@ -144,6 +154,8 @@ pub fn finish(secret: str, lease: str, data: Vec<u8>, gpu: str, now: i64) needs 
         live(job, now)?
         if !valid(job.frame is .None, data) { fail Refused { code: 400 } }
         let _ = tx.exec(sql"UPDATE jobs SET status = 'done', result = $bytes, gpu = $gpu WHERE lease = $lease")?
+        let d = digest(secret)
+        let _ = tx.exec(sql"UPDATE devices SET gpu = $gpu WHERE digest = $d")?
     }?
 }
 
@@ -153,6 +165,43 @@ pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.E
         live(held(tx, lease)?, now)?
         let _ = tx.exec(sql"UPDATE jobs SET status = 'failed', lease = NULL WHERE lease = $lease")?
     }?
+}
+
+/// True only when `next` has something to hand out, so a held request can't end early and spin.
+pub fn waiting(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now".scalar<i64>()? == 0
+        && sql"SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')".scalar<i64>()? > 0
+}
+
+@derive(sql.Row)
+struct Seen { id: str, state: Option<str>, last_seen: Option<i64>, gpu: Option<str> }
+@derive(std.Json)
+pub struct Computer { pub id: str, pub state: Option<str>, pub idle: i64, pub gpu: Option<str> }
+@derive(sql.Row, std.Json)
+pub struct Listed { pub id: i64, pub clip: str, pub frame: Option<i64>, pub status: str }
+@derive(std.Json)
+pub struct Overview { pub pc: Option<Computer>, pub jobs: Vec<Listed> }
+
+pub fn overview(now: i64) -> Overview needs { sql.Db } fails { sql.Error } {
+    let pc: Option<Computer> = match sql"SELECT id, state, last_seen, gpu FROM devices WHERE approved = 1".query_opt<Seen>()? {
+        .Some(d) => .Some(Computer { id: d.id.clone(), state: d.state.clone(), idle: now - (d.last_seen ?? 0), gpu: d.gpu.clone() }),
+        .None => .None,
+    }
+    Overview { pc: pc, jobs: sql"SELECT id, clip, frame, status FROM jobs ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
+}
+
+@derive(sql.Row)
+pub struct Render { pub clip: str, pub frame: Option<i64>, pub result: Vec<u8> }
+pub fn result(id: i64) -> Option<Render> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT clip, frame, result FROM jobs WHERE id = $id AND status = 'done'".query_opt<Render>()?
+}
+
+@derive(sql.Row)
+struct Pending { id: str }
+/// The IDs of computers that asked to pair and still can.
+pub fn pending(now: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let since = now - PENDING_TIME
+    sql"SELECT id FROM devices WHERE approved = 0 AND created > $since ORDER BY created".query_as<Pending>()?.map({ d => d.id.clone() })
 }
 
 /// A 1000 by 1000 PNG for a still, or an H.264 MP4 for a clip.

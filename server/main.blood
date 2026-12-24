@@ -1,0 +1,102 @@
+/// `serve` runs the website. The other commands work on the same queue while it runs.
+namespace server
+
+const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | get ID"
+struct Stop { why: str }
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+fn origin() -> str needs { std.sys.Env } fails { Stop } {
+    let given = std.sys.Env.var("NANODE_ORIGIN") ?? ""
+    let ok = given.starts_with("https://") && given.len() > 8
+    for c in std.bytes.of_str(if ok { given[8..].clone() } else { "" }) {
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':') { fail Stop { why: "NANODE_ORIGIN must be an HTTPS origin with no trailing slash" } }
+    }
+    if !ok { fail Stop { why: "Set NANODE_ORIGIN to a dedicated HTTPS origin" } }
+    given
+}
+
+fn serve(port: u16) needs { std.sys.Host, sql.Db } fails { Stop, std.sys.IoError, std.Malformed, http.RouteConflict } {
+    let at = origin()?
+    let files = Files {
+        origin: at.clone(), host: at[8..].clone(),
+        page: std.sys.Fs.read_text("site/index.html")?, script: std.sys.Fs.read_text("site/site.js")?,
+        icon: std.sys.Fs.read("site/icon.png")?, model: std.sys.Fs.read("model.vrm")?,
+    }
+    let live = std.sync.Shared.new_mutex(Live.new())
+    defer std.sync.Shared.release_mutex(move live)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = (try std.sys.SignalWatcher.close(move signals)).ok() }
+    provide { Web(files, live), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: port, max_conns: 32, tick_ms: .Some(100), drain_ms: 1000, config: http.Config { max_body: MOST_RENDER } })?
+        defer http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("Listening on 127.0.0.1:$port")
+        http.BoundServer.run_on_signals(move server, signals)?
+    }
+}
+
+@derive(sql.Row)
+struct Line { id: i64, clip: str, frame: Option<i64>, status: str, attempts: i64, gpu: Option<str> }
+
+fn status() needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    if queue.overview(now())?.pc is .Some(pc) { say("${pc.id} ${pc.state ?? "paired"} ${pc.idle}s ago") }
+    for id in queue.pending(now())? { say("$id pending") }
+    for j in sql"SELECT id, clip, frame, status, attempts, gpu FROM jobs ORDER BY id DESC LIMIT 20".query_as<Line>()? {
+        let what = match j.frame { .Some(n) => "$n", .None => "video" }
+        say("${j.id} ${j.clip} $what ${j.status} ${j.attempts} ${j.gpu ?? ""}")
+    }
+}
+
+fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, std.os.Errno, std.sys.IoError, std.Malformed, http.RouteConflict } {
+    let n = args.len()
+    let command = if n > 0 { args[0].clone() } else { "" }
+    if command == "serve" && n <= 2 {
+        let port = if n == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 8843 }
+        if port == 0 || port > 65_535 { fail Stop { why: USAGE } }
+        return serve(port.to_u16())?
+    }
+    if command == "setup" && n == 1 { return say("${origin()?}/#setup=${setup_link(now())?}") }
+    if command == "status" && n == 1 { return status()? }
+    if command == "revoke" && n == 1 { return queue.revoke()? }
+    if command == "approve" && n == 2 {
+        let id = std.text.ascii_upper_str(args[1]).clone()
+        if !queue.approve(id, now())? { fail Stop { why: "No active request for that ID, or a PC is already paired. Revoke it first" } }
+        return say("paired $id")
+    }
+    if command == "add" && (n == 2 || (n == 4 && args[2] == "--frame")) {
+        let clip = stage.Clip.named(args[1]) ?? fail Stop { why: "No such clip" }
+        let frame: Option<i64> = .None
+        if n == 4 {
+            let at = std.num.parse_u64(args[3]) ?? fail Stop { why: "No such frame" }
+            if at >= clip.frames() { fail Stop { why: "No such frame" } }
+            frame = .Some(at.to_i64())
+        }
+        return say("${queue.add(args[1], frame)?}")
+    }
+    if command == "get" && n == 2 {
+        let id = std.num.parse_i64(args[1]) ?? fail Stop { why: USAGE }
+        let made = queue.result(id)? ?? fail Stop { why: "No completed render for that ID" }
+        let file = "worker-state/$id-${made.clip}.${if made.frame is .None { "mp4" } else { "png" }}"
+        std.sys.Fs.write_atomic(file, made.result)?
+        return say(file)
+    }
+    fail Stop { why: USAGE }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        if !std.sys.Fs.exists("worker-state")? { std.sys.Fs.create_dir_mode("worker-state", 0o700)? }
+        provide { sql.sqlite.Open("worker-state/queue.db", sql.sqlite.OpenOptions {}) } {
+            queue.prepare()?
+            prepare()?
+            run(std.os.args())?
+        }
+        0
+    } catch {
+        Stop { why } => { std.sys.Stdio.eprintln(why); 1 }
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("nanode stopped: $kind"); 1 }
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("nanode stopped: system error $code"); 1 }
+        sql.Error.Busy { .. } => { std.sys.Stdio.eprintln("The queue is busy. Try again"); 1 }
+        _ => { std.sys.Stdio.eprintln("nanode stopped: the queue or a file it needs can't be read"); 1 }
+    }
+}

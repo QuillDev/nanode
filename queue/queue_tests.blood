@@ -13,7 +13,7 @@ test "only the approved computer gets work, and revoking it returns the job" {
         prepare()?
         let one = hello("", 1000)?
         let two = hello("", 1000)?
-        add("twirl", .None)?
+        let _ = add("twirl", .None)?
         assert !approved(one.secret)?
         assert next_code(one.secret, 1000)? == 403
         assert approve(one.id, 1001)?
@@ -45,7 +45,7 @@ test "a lease that ran out can't deliver, and the third loss fails the job" {
         prepare()?
         let pc = hello("", 0)?
         assert approve(pc.id, 1)?
-        add("hop", .None)?
+        let _ = add("hop", .None)?
         for i in 0..3i64 {
             let .Some(job) = next(pc.secret, i * 100)? else { assert false; return }
             assert beat_code(pc.secret, job.lease, i * 100 + LEASE_TIME)? == 409
