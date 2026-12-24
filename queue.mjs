@@ -10,7 +10,7 @@ const lifetime = 600;
 const leaseTime = 90;
 const dir = "worker-state";
 mkdirSync(dir, { mode: 0o700, recursive: true });
-const db = new DatabaseSync(`${dir}/queue.db`, { timeout: 3000 });
+export const db = new DatabaseSync(`${dir}/queue.db`, { timeout: 3000 });
 db.exec(`
   CREATE TABLE IF NOT EXISTS devices (
     digest TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
@@ -25,7 +25,7 @@ db.exec(`
 `);
 
 // No transaction spans network I/O. The CLI can revoke a device mid-upload.
-function transaction(fn) {
+export function transaction(fn) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn(now());
@@ -134,6 +134,40 @@ export function work(token, action, lease, data, gpu) {
   });
 }
 
+export function approve(id) {
+  transaction((time) => {
+    if (db.prepare("SELECT 1 FROM devices WHERE approved = 1").get())
+      throw Error("Already paired. Revoke first.");
+    const update = db
+      .prepare("UPDATE devices SET approved = 1 WHERE id = ? AND created > ?")
+      .run(id, time - lifetime);
+    if (update.changes !== 1) throw Error("No active request for that ID. Check the PC.");
+  });
+}
+
+export function revoke() {
+  transaction(() =>
+    db.exec(`DELETE FROM devices;
+      UPDATE jobs SET status = 'queued', lease = NULL WHERE status = 'running'`),
+  );
+}
+
+export function overview() {
+  const pc = db.prepare("SELECT id, state, last_seen FROM devices WHERE approved = 1").get();
+  const last = db.prepare("SELECT gpu FROM jobs WHERE gpu IS NOT NULL ORDER BY id DESC LIMIT 1").get();
+  const jobs = db.prepare("SELECT id, clip, frame, status FROM jobs ORDER BY id DESC LIMIT 50").all();
+  return {
+    pc: pc
+      ? { id: pc.id, state: pc.state, idle: now() - Number(pc.last_seen ?? 0), gpu: last?.gpu ?? null }
+      : null,
+    jobs,
+  };
+}
+
+export function result(id) {
+  return db.prepare("SELECT frame, result FROM jobs WHERE id = ? AND status = 'done'").get(id);
+}
+
 function admin(command, ...args) {
   const [value, flag, index] = args;
   if (command === "status" && !args.length) {
@@ -156,23 +190,10 @@ function admin(command, ...args) {
   }
   if (command === "approve" && args.length === 1) {
     const id = value.toUpperCase();
-    transaction((time) => {
-      if (db.prepare("SELECT 1 FROM devices WHERE approved = 1").get())
-        throw Error("Already paired. Revoke first.");
-      const update = db
-        .prepare("UPDATE devices SET approved = 1 WHERE id = ? AND created > ?")
-        .run(id, time - lifetime);
-      if (update.changes !== 1) throw Error("No active request for that ID. Check the PC.");
-    });
+    approve(id);
     return console.log("paired", id);
   }
-  if (command === "revoke" && !args.length) {
-    transaction(() =>
-      db.exec(`DELETE FROM devices;
-      UPDATE jobs SET status = 'queued', lease = NULL WHERE status = 'running'`),
-    );
-    return;
-  }
+  if (command === "revoke" && !args.length) return revoke();
   if (
     command === "add" &&
     (args.length === 1 || (args.length === 3 && flag === "--frame" && /^\d+$/.test(index)))

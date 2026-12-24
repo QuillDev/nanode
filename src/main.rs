@@ -5,7 +5,7 @@ use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     core::{w, Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::{Com::*, LibraryLoader::GetModuleHandleW},
         UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
@@ -17,6 +17,10 @@ const SCRIPT: &str = concat!(env!("NANODE_ORIGIN"), "/desktop/v1/worker.js");
 const API: &str = concat!(env!("NANODE_ORIGIN"), "/render/v1/");
 const CLASS: PCWSTR = w!("nanodeWorkerV1");
 const TITLE: PCWSTR = w!("nanode");
+const ICON: PCWSTR = PCWSTR(1 as _);
+const WM_TRAY: u32 = WM_APP;
+const OPEN: usize = 1;
+const QUIT: usize = 2;
 
 fn main() {
     unsafe {
@@ -72,9 +76,72 @@ unsafe fn fullscreen(own: HWND) -> bool {
         && (GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION.0 == 0 || r == m)
 }
 
+unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE) -> bool {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        hIcon: icon(SM_CXSMICON).unwrap_or_default(),
+        ..Default::default()
+    };
+    for (to, from) in data.szTip.iter_mut().zip("nanode".encode_utf16()) {
+        *to = from;
+    }
+    Shell_NotifyIconW(action, &data).as_bool()
+}
+
+unsafe fn icon(size: SYSTEM_METRICS_INDEX) -> Result<HICON> {
+    let px = GetSystemMetrics(size);
+    let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+    let handle = LoadImageW(Some(instance), ICON, IMAGE_ICON, px, px, LR_SHARED)?;
+    Ok(HICON(handle.0))
+}
+
+unsafe fn open(hwnd: HWND) {
+    let _ = ShowWindow(hwnd, SW_RESTORE);
+    let _ = SetForegroundWindow(hwnd);
+}
+
+unsafe fn menu(hwnd: HWND) -> Result<()> {
+    let menu = CreatePopupMenu()?;
+    AppendMenuW(menu, MF_STRING, OPEN, w!("Open nanode"))?;
+    AppendMenuW(menu, MF_STRING, QUIT, w!("Quit"))?;
+    let mut at = POINT::default();
+    GetCursorPos(&mut at)?;
+    // Without focus the menu would stay open when you click elsewhere.
+    let _ = SetForegroundWindow(hwnd);
+    let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None);
+    Ok(DestroyMenu(menu)?)
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_DESTROY => PostQuitMessage(0),
+        // Keep working in the tray. If there is no tray icon to come back from, minimize instead.
+        WM_CLOSE => {
+            let hide = tray(hwnd, NIM_MODIFY) || tray(hwnd, NIM_ADD);
+            let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_MINIMIZE });
+        }
+        WM_TRAY => match lp.0 as u32 {
+            WM_LBUTTONUP => open(hwnd),
+            WM_RBUTTONUP => {
+                let _ = menu(hwnd);
+            }
+            _ => {}
+        },
+        WM_COMMAND if wp.0 == OPEN => open(hwnd),
+        WM_COMMAND if wp.0 == QUIT => {
+            let _ = DestroyWindow(hwnd);
+        }
+        WM_DESTROY => {
+            tray(hwnd, NIM_DELETE);
+            PostQuitMessage(0);
+        }
+        // Explorer drops tray icons when it restarts.
+        _ if msg == RegisterWindowMessageW(w!("TaskbarCreated")) => {
+            tray(hwnd, NIM_ADD);
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
@@ -88,6 +155,7 @@ unsafe fn window() -> Result<HWND> {
         lpszClassName: CLASS,
         lpfnWndProc: Some(procedure),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hIcon: icon(SM_CXICON)?,
         hbrBackground: GetSysColorBrush(COLOR_WINDOW),
         ..Default::default()
     };
@@ -278,6 +346,7 @@ unsafe fn run() -> Result<()> {
     configure(env, &view)?;
     view.Navigate(&HSTRING::from(HOME))?;
     let _ = ShowWindow(hwnd, SW_SHOW);
+    tray(hwnd, NIM_ADD);
     if SetTimer(Some(hwnd), 1, 750, None) == 0 {
         return Err(Error::TaskCanceled);
     }
