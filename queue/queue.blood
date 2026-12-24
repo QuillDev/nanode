@@ -1,0 +1,170 @@
+/// Who may render, and what is waiting. Times are Unix seconds, passed in by the caller.
+namespace queue
+
+pub const PENDING_TIME: i64 = 600
+pub const LEASE_TIME: i64 = 90
+const MOST_PENDING: i64 = 24
+const MOST_A_MINUTE: i64 = 6
+
+const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS devices (
+  digest TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
+  approved INTEGER NOT NULL DEFAULT 0, last_seen INTEGER, state TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS only_one ON devices(approved) WHERE approved = 1;
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, clip TEXT NOT NULL, frame INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued', lease TEXT UNIQUE, expires INTEGER, result BLOB, gpu TEXT
+);
+CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
+"""
+
+/// Why a request was refused, as an HTTP status.
+@derive(Copy, Eq, Show)
+pub struct Refused { pub code: u16 }
+
+@derive(sql.Row)
+struct Device { id: str, approved: i64, created: i64 }
+@derive(sql.Row)
+pub struct Job { pub id: i64, pub clip: str, pub frame: Option<i64>, pub lease: str }
+@derive(sql.Row)
+struct Held { status: str, frame: Option<i64>, expires: Option<i64> }
+
+pub struct Hello { pub id: str, pub paired: bool, pub secret: str }
+@derive(Copy, Eq)
+pub enum Beat { Busy, Paused, Fullscreen }
+
+pub fn prepare() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
+
+fn hex(bytes: [u8], digits: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte(digits[(b >> 4).to_u64()])
+        out.push_byte(digits[(b & 15).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+fn random(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { hex(std.sys.Random.bytes(n)?, b"0123456789abcdef") }
+fn digest(secret: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(secret)), b"0123456789abcdef") }
+
+pub fn approved(secret: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let d = digest(secret)
+    sql"SELECT count(*) FROM devices WHERE digest = $d AND approved = 1".scalar<i64>()? == 1
+}
+
+/// Gives a new computer an ID to show, or says how a known one stands. Asking again never extends an ID's life.
+pub fn hello(secret: str, now: i64) -> Hello needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let fresh = random(32)?
+    let letters = hex(std.sys.Random.bytes(6)?, b"0123456789ABCDEF")
+    sql.tx_write { mut tx =>
+        let d = digest(secret)
+        let since = now - PENDING_TIME
+        if tx.query_opt<Device>(sql"SELECT id, approved, created FROM devices WHERE digest = $d")? is .Some(known) {
+            if known.approved == 1 { return Hello { id: "", paired: true, secret: "" } }
+            if known.created > since { return Hello { id: known.id.clone(), paired: false, secret: "" } }
+        }
+        let _ = tx.exec(sql"DELETE FROM devices WHERE approved = 0 AND created <= $since")?
+        let minute = now - 60
+        let pending = tx.scalar<i64>(sql"SELECT count(*) FROM devices WHERE approved = 0")?
+        let recent = tx.scalar<i64>(sql"SELECT count(*) FROM devices WHERE approved = 0 AND created > $minute")?
+        if pending >= MOST_PENDING || recent >= MOST_A_MINUTE { fail Refused { code: 429 } }
+        let id = "${letters[0..4]}-${letters[4..8]}-${letters[8..12]}"
+        let mine = digest(fresh)
+        let _ = tx.exec(sql"INSERT INTO devices (digest, id, created) VALUES ($mine, $id, $now)")?
+        Hello { id: id, paired: false, secret: fresh.clone() }
+    }?
+}
+
+/// Pairs the one computer showing `id`. False when there is no such request, or one is already paired.
+pub fn approve(id: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let since = now - PENDING_TIME
+    sql"UPDATE devices SET approved = 1 WHERE id = $id AND created > $since AND NOT EXISTS (SELECT 1 FROM devices WHERE approved = 1)".exec()? == 1
+}
+
+/// Forgets every computer and puts unfinished work back.
+pub fn revoke() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM devices")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'queued', lease = NULL WHERE status = 'running'")?
+    }?
+}
+
+pub fn add(clip: str, frame: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO jobs (clip, frame) VALUES ($clip, $frame)".exec()?
+}
+
+fn seen(tx: sql.Tx, secret: str, state: str, now: i64) needs { sql.Db } fails { sql.Error, Refused } {
+    let d = digest(secret)
+    if tx.exec(sql"UPDATE devices SET last_seen = $now, state = $state WHERE digest = $d AND approved = 1")? != 1 { fail Refused { code: 403 } }
+}
+
+/// Hands out the oldest waiting job, one at a time. A job that expires three times has failed.
+pub fn next(secret: str, now: i64) -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let lease = random(24)?
+    sql.tx_write { mut tx =>
+        seen(tx, secret, "next", now)?
+        let _ = tx.exec(sql"UPDATE jobs SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END, lease = NULL WHERE status = 'running' AND expires <= $now")?
+        if tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running'")? > 0 { return .None }
+        let until = now + LEASE_TIME
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued')")?
+        tx.query_opt<Job>(sql"SELECT id, clip, frame, lease FROM jobs WHERE lease = $lease")?
+    }?
+}
+
+fn held(tx: sql.Tx, lease: str) -> Held needs { sql.Db } fails { sql.Error, Refused } {
+    let .Some(job) = tx.query_opt<Held>(sql"SELECT status, frame, expires FROM jobs WHERE lease = $lease")? else { fail Refused { code: 409 } }
+    job
+}
+fn live(job: Held, now: i64) fails { Refused } {
+    if job.status != "running" || (job.expires ?? 0) <= now { fail Refused { code: 409 } }
+}
+
+/// Reports pausing or progress. With a lease it also keeps that job for longer.
+pub fn beat(secret: str, what: Beat, lease: str, now: i64) needs { sql.Db } fails { sql.Error, Refused } {
+    let state = match what { .Busy => "busy", .Paused => "paused", .Fullscreen => "fullscreen" }
+    sql.tx_write { mut tx =>
+        seen(tx, secret, state, now)?
+        if lease == "" && what != .Busy { return }
+        live(held(tx, lease)?, now)?
+        let until = now + LEASE_TIME
+        let _ = tx.exec(sql"UPDATE jobs SET expires = $until WHERE lease = $lease")?
+    }?
+}
+
+/// Stores a finished render. Sending the same bytes again is fine, and different ones are refused.
+pub fn finish(secret: str, lease: str, data: Vec<u8>, gpu: str, now: i64) needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write { mut tx =>
+        seen(tx, secret, "finish", now)?
+        let job = held(tx, lease)?
+        let bytes = sql.Val.Bytes(data.clone())
+        if job.status == "done" {
+            if tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE lease = $lease AND result = $bytes")? == 1 { return }
+            fail Refused { code: 409 }
+        }
+        live(job, now)?
+        if !valid(job.frame is .None, data) { fail Refused { code: 400 } }
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'done', result = $bytes, gpu = $gpu WHERE lease = $lease")?
+    }?
+}
+
+pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write { mut tx =>
+        seen(tx, secret, "fail", now)?
+        live(held(tx, lease)?, now)?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'failed', lease = NULL WHERE lease = $lease")?
+    }?
+}
+
+/// A 1000 by 1000 PNG for a still, or an H.264 MP4 for a clip.
+fn valid(clip: bool, d: [u8]) -> bool {
+    if d.len() < 1024 { return false }
+    if clip {
+        let tail = d[d.len() - (if d.len() < 16_384 { d.len() } else { 16_384 })..]
+        return d[4..12] == b"ftypisom" && has(tail, b"moov") && has(tail, b"avc1")
+    }
+    d[0..16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" && d[16..24] == b"\x00\x00\x03\xe8\x00\x00\x03\xe8" && d[d.len() - 12..] == b"\x00\x00\x00\x00IEND\xaeB`\x82"
+}
+fn has(d: [u8], word: [u8]) -> bool {
+    for i in 0..d.len() - word.len() + 1 { if d[i..i + word.len()] == word { return true } }
+    false
+}
