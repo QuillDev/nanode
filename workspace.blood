@@ -1,6 +1,6 @@
 /// The avatar's renderer, a window that shows it live, and the render queue.
 Workspace {
-    members: ["stage", "live", "queue", "server"]
+    members: ["stage", "live", "queue", "server", "nanode"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
         Grant { via: ["http", "schedule"], caps: [.Clock] }

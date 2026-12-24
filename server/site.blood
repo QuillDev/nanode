@@ -214,7 +214,9 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         }
         let h = found ?? return .Abort
         try {
-            if !queue.waiting(now())? && now() < h.until && queue.approved(h.secret)? { return .Wait }
+            // The 200 has already gone out, so an unpaired computer hears "no work" now and 403 when it asks again.
+            if !queue.approved(h.secret)? { out.push_str("null"); return .Done }
+            if !queue.waiting(now())? && now() < h.until { return .Wait }
             out.push_str(std.json.encode(queue.next(h.secret, now())?))
             .Done
         } catch { _ => .Abort }

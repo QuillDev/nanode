@@ -1,0 +1,12 @@
+namespace nanode
+
+/// `nanode ORIGIN FOLDER`
+pub fn main() needs { std.sys.Host } {
+    provide { std.Unsafe } { provide { stage.Native, http.DnsLookup } {
+        let args = std.os.args()
+        let near = args[0].starts_with("http://127.0.0.1:")
+        let board = std.sync.Shared.new_mutex(Board {})
+        defer std.sync.Shared.release_mutex(move board)
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: near, allow_private_ips: near }) } { work(args[0], args[1], board) }
+    } }
+}

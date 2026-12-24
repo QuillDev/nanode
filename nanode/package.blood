@@ -1,0 +1,12 @@
+/// The app that renders for the queue.
+Package {
+    name: "nanode"
+    version: "0.1.0"
+    entry: "nanode.main"
+    deps: [
+        Dep { name: "stage", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {}
+}
