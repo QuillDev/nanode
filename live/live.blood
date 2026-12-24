@@ -1,0 +1,82 @@
+/// A native window with the avatar moving in it. The buttons choose what she does.
+namespace live
+
+const SIDE: u64 = 1000
+const WIDTH: f32 = 560.0
+const HEIGHT: f32 = 620.0
+
+@derive(Copy, Eq)
+pub enum Msg { Play { clip: stage.Clip } }
+
+@derive(Copy)
+struct State { clip: stage.Clip = .Wave, picture: ui.ImageId, restart: bool = true }
+
+const CLIPS: [(str, stage.Clip); 9] = [
+    ("Wave", .Wave), ("Peace", .Peace), ("Hop", .Hop), ("Twirl", .Twirl), ("Playful", .Playful),
+    ("Walk", .Walk), ("Turn", .Turn), ("Bend", .Bend), ("Sit", .Sit),
+]
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        v.image("avatar", ui.Size { w: WIDTH, h: WIDTH }, s.picture)
+        v.row("clips", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            for c in CLIPS { v.button(c.0, c.0, .Play { clip: c.1 }) }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Play { clip } => {
+            s.clip = clip
+            s.restart = true
+        }
+    }
+    move cmds
+}
+
+/// `live MODEL`
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    provide { stage.Gpu, ui.WindowHost } { run()? }
+}
+
+fn run() needs { std.sys.Host, stage.Gpu, ui.WindowHost } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { fail .Frame }
+    let name: Vec<u8> = Vec.filled(128, 0)
+    if stage.Gpu.open(SIDE.to_u32(), mut name) < 0 { fail .Card }
+    let model = std.sys.Fs.read(args[0])?
+    let avatar = stage.Avatar.new(model.view_of())?
+
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Nako", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { fail .Card }
+    defer sh.close()
+    let app = State { picture: ui.ImageId.none() }
+    let w = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText { advance: 8.0 }
+    let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4, 0)
+    let began: u64 = 0
+    let from = std.sys.Clock.now()
+    let frames: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if app.restart {
+            began = now
+            app.restart = false
+        }
+        let t = std.f64.fract((now - began).to_f64() / 1e9 / app.clip.seconds())
+        avatar.show(app.clip, t)?
+        if stage.Gpu.read(mut pixels) < 0 { fail .Card }
+        app.picture = sh.replace_image(app.picture, pixels.view_of(), SIDE, SIDE)
+        if app.picture.is_none() { fail .Card }
+        frames += 1
+        w.invalidate()
+        let kind = w.step_host_with(app, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, true) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
+        if !sh.poll_inputs_with(1, mut into, mut w, mut app, text, draw, on) { break }
+    }
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    std.sys.Stdio.write_out("${std.text.from_utf8_lossy(name.view_of()).split("\0")[0]}\n$frames frames in $ms ms\n")?
+}

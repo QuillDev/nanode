@@ -3,7 +3,6 @@ Package {
     name: "stage"
     version: "0.1.0"
     entry: "stage.main"
-    toolchain: "0.0.22"
     deps: [Dep { name: "image", source: .Blood }]
     ffi: Ffi {
         symbols: ["stage_*"]

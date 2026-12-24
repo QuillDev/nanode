@@ -1,0 +1,12 @@
+/// A native window with the avatar moving in it.
+Package {
+    name: "live"
+    version: "0.1.0"
+    entry: "live.main"
+    deps: [
+        Dep { name: "stage", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}
