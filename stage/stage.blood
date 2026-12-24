@@ -2,7 +2,7 @@
 namespace stage
 
 @derive(Show)
-pub enum Error { Card, Frame }
+pub enum Error { Card, Frame, Video }
 
 fn word(b: [u8], at: u64) -> u64 {
     b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65_536 + b[at + 3].to_u64() * 16_777_216

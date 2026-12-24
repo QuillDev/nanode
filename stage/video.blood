@@ -1,0 +1,306 @@
+/// Turns frames into an H.264 MP4 with the encoder built into Windows, and writes the file itself.
+namespace stage
+
+const FPS: u64 = 24
+const BITRATE: u64 = 7_000_000
+/// Media Foundation counts time in units of 100 ns.
+const SECOND: u64 = 10_000_000
+
+const MAJOR_TYPE: [u32; 4] = [0x48eba18e, 0x4687f8c9, 0x740a11bf, 0x8f6af9c9]
+const SUBTYPE: [u32; 4] = [0xf7e34c9a, 0x471442e8, 0x29cb4bb7, 0xe5352cd7]
+const FRAME_SIZE: [u32; 4] = [0x1652c33d, 0x4012d6b2, 0x037234b8, 0x7da34908]
+const FRAME_RATE: [u32; 4] = [0xc459a2e8, 0x4e443d2c, 0xe5fe32b1, 0xb07b6c15]
+const PIXEL_ASPECT: [u32; 4] = [0xc6376a1e, 0x40278d0a, 0x9a6d45be, 0xb69bd30a]
+const INTERLACE: [u32; 4] = [0xe2724bb8, 0x4806e676, 0xd6a8b2b4, 0xcd4cb4ef]
+const AVERAGE_BITRATE: [u32; 4] = [0x20332624, 0x4d9efb0d, 0xf6cb0dbd, 0x2e106c78]
+const PROFILE: [u32; 4] = [0xad76a80b, 0x4e0b2d5c, 0xe56475b3, 0x36701320]
+const KEYFRAME_SPACING: [u32; 4] = [0xc16eb52b, 0x476f73a1, 0x9d83628d, 0x5206026a]
+const MATRIX: [u32; 4] = [0x3e23d450, 0x4d252c75, 0x16b90ea0, 0x2723d170]
+const PRIMARIES: [u32; 4] = [0xdbfbe4d7, 0x4ee00740, 0x0a859281, 0x3519e2b0]
+const TRANSFER: [u32; 4] = [0x5fb0fce9, 0x4935be5c, 0x83ec11a8, 0x93ed8e8f]
+const RANGE: [u32; 4] = [0xc21b8ee5, 0x4071b956, 0x5e32af8d, 0x11ab5cdf]
+const VIDEO: [u32; 4] = [0x73646976, 0x00100000, 0xaa000080, 0x719b3800]
+const H264: [u32; 4] = [0x34363248, 0x00100000, 0xaa000080, 0x719b3800]
+const NV12: [u32; 4] = [0x3231564e, 0x00100000, 0xaa000080, 0x719b3800]
+const ENCODER: [u32; 4] = [0x6ca50344, 0x4ded051a, 0x33a47997, 0x355e1605]
+const TRANSFORM: [u32; 4] = [0xbf94c121, 0x4e6f5b05, 0x59ba0080, 0x4d416189]
+const MORE_INPUT: i32 = -1_072_861_838
+
+/// A video being written. Frames go in order, then `finish`.
+pub struct Video {
+    encoder: u64, side: u64, frames: u64, room: u64, own: bool, plane: Vec<u8>, z: Zone, make_buffer: u64, make_sample: u64,
+    sps: Vec<u8>, pps: Vec<u8>, data: Vec<u8>, sizes: Vec<u64>, keys: Vec<u64>,
+}
+
+fn ok(result: i32) fails { Error } { if result < 0 { fail .Video } }
+/// Calls a COM object's method by its place in the interface.
+fn com(object: u64, slot: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0) -> i32 needs { Native } { call(peek64(peek64(object) + slot * 8), object, a, b, c) }
+fn release(object: u64) needs { Native } { if object != 0 { let _ = com(object, 2) } }
+
+fn library(name: std.ffi.CStr) -> u64 needs { Native } { if std.os.target() is .Windows { Native.load_library(name, 0, 0x800) } else { 0 } }
+fn symbol(library: u64, name: std.ffi.CStr) -> u64 needs { Native } fails { Error } {
+    let f = if std.os.target() is .Windows { if library == 0 { 0 } else { Native.get_proc_address(library, name) } } else { 0 }
+    if f == 0 { fail .Video }
+    f
+}
+
+fn Zone.set32(mut z: Zone, object: u64, key: [u32], v: u64) needs { Native } fails { Error } { ok(com(object, 21, z.many(key), v))? }
+fn Zone.set64(mut z: Zone, object: u64, key: [u32], high: u64, low: u64) needs { Native } fails { Error } { ok(com(object, 22, z.many(key), high * 4_294_967_296 + low))? }
+fn Zone.set_id(mut z: Zone, object: u64, key: [u32], id: [u32]) needs { Native } fails { Error } {
+    let k = z.many(key)
+    ok(com(object, 24, k, z.many(id)))?
+}
+/// Makes an object with a function whose last argument is where to put it.
+fn Zone.made(mut z: Zone, f: u64, first: Option<u64>) -> u64 needs { Native } fails { Error } {
+    let at = z.zeros(8)
+    ok(if first is .Some(n) { call(f, n, at) } else { call(f, at) })?
+    peek64(at)
+}
+fn Zone.format(mut z: Zone, make: u64, side: u64, kind: [u32]) -> u64 needs { Native } fails { Error } {
+    let t = z.made(make, .None)?
+    z.set_id(t, MAJOR_TYPE, VIDEO)?
+    z.set_id(t, SUBTYPE, kind)?
+    z.set64(t, FRAME_SIZE, side, side)?
+    z.set64(t, FRAME_RATE, FPS, 1)?
+    z.set64(t, PIXEL_ASPECT, 1, 1)?
+    z.set32(t, INTERLACE, 2)?
+    // BT.709 with the usual video range, for both the frames and the file.
+    z.set32(t, MATRIX, 1)?
+    z.set32(t, PRIMARIES, 2)?
+    z.set32(t, TRANSFER, 5)?
+    z.set32(t, RANGE, 2)?
+    t
+}
+
+/// Starts a square video.
+pub fn Video.open(side: u64) -> Video needs { Native } fails { Error } {
+    let z = Zone.new(16_384)?
+    let ole = library(c"ole32.dll")
+    let base = library(c"mfplat.dll")
+    let _ = call(symbol(ole, c"CoInitializeEx")?, 0, 0)
+    ok(call(symbol(base, c"MFStartup")?, 0x0002_0070, 0))?
+    let at = z.zeros(8)
+    let class = z.many(ENCODER)
+    ok(call(symbol(ole, c"CoCreateInstance")?, class, 0, 1, z.many(TRANSFORM), at))?
+    let encoder = peek64(at)
+    let make = symbol(base, c"MFCreateMediaType")?
+    let out = z.format(make, side, H264)?
+    z.set32(out, AVERAGE_BITRATE, BITRATE)?
+    // Baseline, which never reorders frames.
+    z.set32(out, PROFILE, 66)?
+    z.set32(out, KEYFRAME_SPACING, FPS * 4)?
+    ok(com(encoder, 16, 0, out, 0))?
+    release(out)
+    let source = z.format(make, side, NV12)?
+    ok(com(encoder, 15, 0, source, 0))?
+    release(source)
+    let info = z.zeros(16)
+    ok(com(encoder, 7, 0, info))?
+    ok(com(encoder, 23, 0x1000_0000, 0))?
+    ok(com(encoder, 23, 0x1000_0003, 0))?
+    let room = peek32(info + 4).to_u64()
+    Video {
+        encoder: encoder, side: side, frames: 0, room: if room == 0 { side * side * 2 } else { room }, own: (peek32(info) & 0x100) == 0,
+        plane: Vec.filled(side * side * 3 / 2, 0), z: z, make_buffer: symbol(base, c"MFCreateMemoryBuffer")?, make_sample: symbol(base, c"MFCreateSample")?,
+        sps: [], pps: [], data: [], sizes: [], keys: [],
+    }
+}
+
+/// A sample holding one new buffer of `n` bytes. Returns both.
+fn Video.sample(mut v: Video, n: u64) -> (u64, u64) needs { Native } fails { Error } {
+    let buffer = v.z.made(v.make_buffer, .Some(n))?
+    let sample = v.z.made(v.make_sample, .None)?
+    ok(com(sample, 42, buffer))?
+    (sample, buffer)
+}
+
+/// Adds one RGBA frame.
+pub fn Video.add(mut v: Video, rgba: [u8]) needs { Native } fails { Error } {
+    to_nv12(rgba, v.side, mut v.plane)
+    v.z.clear()
+    // The encoder may still hold the last frame, so each one gets its own memory.
+    let (sample, buffer) = v.sample(v.plane.len())?
+    let at = v.z.zeros(8)
+    ok(com(buffer, 3, at))?
+    let _ = Native.put_bytes(peek64(at), v.plane, v.plane.len())
+    ok(com(buffer, 4))?
+    ok(com(buffer, 6, v.plane.len()))?
+    let from = v.frames * SECOND / FPS
+    v.frames += 1
+    ok(com(sample, 36, from))?
+    ok(com(sample, 38, v.frames * SECOND / FPS - from))?
+    let sent = com(v.encoder, 24, 0, sample, 0)
+    release(sample)
+    release(buffer)
+    ok(sent)?
+    v.collect()?
+}
+
+/// Takes every frame the encoder has ready.
+fn Video.collect(mut v: Video) needs { Native } fails { Error } {
+    loop {
+        v.z.clear()
+        let (sample, buffer): (u64, u64) = if v.own { v.sample(v.room)? } else { (0, 0) }
+        let slot = v.z.align(8)
+        v.z.u64(0)
+        v.z.u64(sample)
+        v.z.u64(0)
+        v.z.u64(0)
+        let status = v.z.zeros(8)
+        let result = call(peek64(peek64(v.encoder) + 25 * 8), v.encoder, 0, 1, slot, status)
+        release(peek64(slot + 24))
+        let full = peek64(slot + 8)
+        if result >= 0 && full != 0 { v.keep(full)? }
+        release(full)
+        release(buffer)
+        if result == MORE_INPUT { return }
+        ok(result)?
+    }
+}
+
+/// Stores one encoded frame, with a length before each part instead of a start code.
+fn Video.keep(mut v: Video, sample: u64) needs { Native } fails { Error } {
+    let at = v.z.zeros(8)
+    ok(com(sample, 35, at))?
+    // An encoder that reorders frames anyway would play them in the wrong order.
+    if (peek64(at) * FPS + SECOND / 2) / SECOND != v.sizes.len() { fail .Video }
+    ok(com(sample, 41, at))?
+    let buffer = peek64(at)
+    let size = v.z.zeros(8)
+    ok(com(buffer, 3, at, 0, size))?
+    let n = peek32(size).to_u64()
+    let bytes: Vec<u8> = Vec.filled(n, 0)
+    let _ = Native.get_bytes(mut bytes, peek64(at), n)
+    ok(com(buffer, 4))?
+    release(buffer)
+    let before = v.data.len()
+    let key = false
+    let from = next_start(bytes, 0)
+    while from < bytes.len() {
+        let next = next_start(bytes, from + 3)
+        let end = next
+        while end > from + 3 && bytes[end - 1] == 0 { end -= 1 }
+        let part = bytes[from + 3..end]
+        from = next
+        if part.len() == 0 { continue }
+        match part[0] & 31 {
+            7 => { v.sps = part.to_vec(); continue }
+            8 => { v.pps = part.to_vec(); continue }
+            9 => continue,
+            5 => key = true,
+            _ => {}
+        }
+        put32(mut v.data, part.len())
+        v.data.push_bytes(part)
+    }
+    v.sizes.push(v.data.len() - before)
+    if key { v.keys.push(v.sizes.len()) }
+}
+
+/// Where the next 00 00 01 begins, or the end.
+fn next_start(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i + 3 <= b.len() {
+        if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 { return i }
+        i += 1
+    }
+    b.len()
+}
+
+/// Ends the video and returns the MP4.
+pub fn Video.finish(mut v: Video) -> Vec<u8> needs { Native } fails { Error } {
+    ok(com(v.encoder, 23, 0x1000_0002, 0))?
+    ok(com(v.encoder, 23, 1, 0))?
+    v.collect()?
+    release(v.encoder)
+    v.encoder = 0
+    if v.sizes.len() != v.frames || v.sps.len() < 4 || v.pps.len() == 0 || v.keys.len() == 0 { fail .Video }
+    v.mp4()
+}
+
+fn put16(mut out: Vec<u8>, n: u64) { out.push_bytes([(n / 256 % 256).to_u8(), (n % 256).to_u8()]) }
+fn put32(mut out: Vec<u8>, n: u64) { put16(mut out, n / 65_536); put16(mut out, n % 65_536) }
+fn ints(list: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in list { put32(mut out, n) }
+    out
+}
+fn atom(kind: [u8], parts: [Vec<u8>]) -> Vec<u8> {
+    let n: u64 = 8
+    for p in parts { n += p.len() }
+    let out: Vec<u8> = []
+    put32(mut out, n)
+    out.push_bytes(kind)
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+/// One H.264 track at a fixed frame rate, all in one chunk.
+fn Video.mp4(v: Video) -> Vec<u8> {
+    let n = v.frames
+    let matrix = ints([65_536, 0, 0, 0, 65_536, 0, 0, 0, 1_073_741_824])
+    let brand: Vec<u8> = b"isom".to_vec()
+    brand.push_bytes(ints([512]))
+    brand.push_bytes(b"isomiso2avc1mp41")
+    let file = atom(b"ftyp", [brand])
+    let first = file.len() + 8
+
+    let config: Vec<u8> = [1, v.sps[1], v.sps[2], v.sps[3], 0xff, 0xe1]
+    put16(mut config, v.sps.len())
+    config.push_bytes(v.sps)
+    config.push(1)
+    put16(mut config, v.pps.len())
+    config.push_bytes(v.pps)
+    let look = ints([0, 1, 0, 0, 0, 0])
+    put16(mut look, v.side)
+    put16(mut look, v.side)
+    look.push_bytes(ints([4_718_592, 4_718_592, 0]))
+    put16(mut look, 1)
+    look.push_bytes([0u8; 32])
+    put16(mut look, 24)
+    put16(mut look, 65_535)
+    let colour: Vec<u8> = b"nclx".to_vec()
+    colour.push_bytes([0, 1, 0, 1, 0, 1, 0])
+
+    let keys = ints([0, v.keys.len()])
+    keys.push_bytes(ints(v.keys))
+    let sizes = ints([0, 0, n])
+    sizes.push_bytes(ints(v.sizes))
+    let tables: Vec<Vec<u8>> = [
+        atom(b"stsd", [ints([0, 1]), atom(b"avc1", [look, atom(b"avcC", [config]), atom(b"colr", [colour])])]),
+        atom(b"stts", [ints([0, 1, n, 1])]), atom(b"stss", [keys]), atom(b"stsc", [ints([0, 1, 1, n, 1])]), atom(b"stsz", [sizes]), atom(b"stco", [ints([0, 1, first])]),
+    ]
+    let handler = ints([0, 0])
+    handler.push_bytes(b"vide")
+    handler.push_bytes([0u8; 12])
+    handler.push_bytes(b"Video\0")
+    let media = atom(b"minf", [atom(b"vmhd", [ints([1, 0, 0])]), atom(b"dinf", [atom(b"dref", [ints([0, 1]), atom(b"url ", [ints([1])])])]), atom(b"stbl", tables)])
+    let track = atom(b"trak", [
+        atom(b"tkhd", [ints([7, 0, 0, 1, 0, n, 0, 0, 0, 0]), matrix.clone(), ints([v.side * 65_536, v.side * 65_536])]),
+        atom(b"mdia", [atom(b"mdhd", [ints([0, 0, 0, FPS, n, 0x55c4_0000])]), atom(b"hdlr", [handler]), media]),
+    ])
+    file.push_bytes(atom(b"mdat", [v.data.clone()]))
+    file.push_bytes(atom(b"moov", [atom(b"mvhd", [ints([0, 0, 0, FPS, n, 65_536, 16_777_216, 0, 0]), matrix, ints([0, 0, 0, 0, 0, 0, 2])]), track]))
+    file
+}
+
+/// BT.709 at video range, with each colour shared by four pixels.
+fn to_nv12(rgba: [u8], side: u64, mut out: [u8]) {
+    let row = side * 4
+    for i in 0..side * side {
+        let p = i * 4
+        out[i] = ((11_966 * rgba[p].to_u32() + 40_254 * rgba[p + 1].to_u32() + 4_064 * rgba[p + 2].to_u32() + 1_081_344) >> 16).to_u8()
+    }
+    let at = side * side
+    for y in 0..side / 2 {
+        for x in 0..side / 2 {
+            let p = y * 2 * row + x * 8
+            let r = (rgba[p].to_i32() + rgba[p + 4].to_i32() + rgba[p + row].to_i32() + rgba[p + row + 4].to_i32())
+            let g = (rgba[p + 1].to_i32() + rgba[p + 5].to_i32() + rgba[p + row + 1].to_i32() + rgba[p + row + 5].to_i32())
+            let b = (rgba[p + 2].to_i32() + rgba[p + 6].to_i32() + rgba[p + row + 2].to_i32() + rgba[p + row + 6].to_i32())
+            out[at] = ((28_784 * b - 22_189 * g - 6_595 * r + 33_685_504) >> 18).to_u8()
+            out[at + 1] = ((28_784 * r - 26_145 * g - 2_639 * b + 33_685_504) >> 18).to_u8()
+            at += 2
+        }
+    }
+}
