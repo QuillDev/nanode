@@ -554,6 +554,47 @@ function solveHem(name, sample) {
     return cache[i % frames].map((x, k) => x * (1 - u) + u * cache[(i + 1) % frames][k]);
   };
 }
+// Same arithmetic as computeVertexNormals, without a method call per component.
+function normals(geometry) {
+  const p = geometry.attributes.position.array,
+    normal = geometry.attributes.normal,
+    n = normal.array,
+    index = geometry.index.array;
+  n.fill(0);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3,
+      b = index[i + 1] * 3,
+      c = index[i + 2] * 3;
+    const bx = p[b],
+      by = p[b + 1],
+      bz = p[b + 2];
+    const cx = p[c] - bx,
+      cy = p[c + 1] - by,
+      cz = p[c + 2] - bz;
+    const ax = p[a] - bx,
+      ay = p[a + 1] - by,
+      az = p[a + 2] - bz;
+    const x = cy * az - cz * ay,
+      y = cz * ax - cx * az,
+      z = cx * ay - cy * ax;
+    n[a] += x;
+    n[a + 1] += y;
+    n[a + 2] += z;
+    n[b] += x;
+    n[b + 1] += y;
+    n[b + 2] += z;
+    n[c] += x;
+    n[c + 1] += y;
+    n[c + 2] += z;
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const scale = 1 / (sqrt(n[i] * n[i] + n[i + 1] * n[i + 1] + n[i + 2] * n[i + 2]) || 1);
+    n[i] *= scale;
+    n[i + 1] *= scale;
+    n[i + 2] *= scale;
+  }
+  normal.needsUpdate = true;
+}
 function panels(mesh) {
   const g = mesh.geometry,
     p = g.attributes.position;
@@ -633,7 +674,7 @@ function panels(mesh) {
       p.setXYZ(i, X, Y, Z);
     }
     p.needsUpdate = true;
-    g.computeVertexNormals();
+    normals(g);
   };
 }
 function stool(scene) {

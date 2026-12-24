@@ -1,14 +1,16 @@
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { origin } from "./origin.mjs";
-import { approved, hello, work } from "./queue.mjs";
+import { approved, hello, waiting, work } from "./queue.mjs";
 
 const site = origin();
 const host = new URL(site).host;
 const model = "model.vrm";
 const size = statSync(model).size;
 const maxBytes = 16 << 20;
+const hold = 8000;
 const prefix = "/render/v1/";
 const posts = new Set(["hello", "next", "busy", "paused", "fullscreen", "finish", "fail"]);
 
@@ -21,6 +23,14 @@ function send(res, { code = 200, body = null, secret = null }) {
     );
   res.writeHead(code, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+// The CLI adds jobs from another process, so watch the database while an idle PC waits.
+async function next(token, res) {
+  const end = Date.now() + hold;
+  while (!waiting() && approved(token) && Date.now() < end && !res.destroyed) await sleep(100);
+  // Never lease a job to a connection that has gone away.
+  if (!res.destroyed) send(res, work(token, "next"));
 }
 
 async function handle(req, res) {
@@ -43,6 +53,7 @@ async function handle(req, res) {
     res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": size });
     return pipeline(createReadStream(model), res);
   }
+  if (action === "next") return next(token, res);
   const lease = h["x-lease"] ?? "";
   let data;
   if (action === "finish") {

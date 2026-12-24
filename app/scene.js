@@ -124,5 +124,9 @@ export async function createScene(canvas, ready) {
     renderer.render(scene, camera);
     if (gl.isContextLost()) throw Error("GPU disconnected");
   }
+  // Let the driver build shaders in parallel, then upload textures before the first job needs them.
+  await renderer.compileAsync(scene, camera);
+  await ready();
+  draw("wave", 0);
   return { gpu, draw, tick: (clip, frame) => draw(clip, frame / lengths[clip]) };
 }

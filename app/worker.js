@@ -7,10 +7,18 @@ const canvas = $("canvas"),
   progress = $("progress");
 const host = window.chrome?.webview;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Yield to input and messages without the 4 ms floor on nested timers.
+const channel = new MessageChannel();
+const turn = () =>
+  new Promise((resolve) => {
+    channel.port1.onmessage = resolve;
+    channel.port2.postMessage(null);
+  });
 let manual = localStorage.paused === "yes",
   fullscreen = null,
   lastPulse = 0;
 let paired = false,
+  warmed = sessionStorage.gpuLost === "yes",
   scene,
   job,
   lost = false,
@@ -56,7 +64,11 @@ host?.addEventListener("message", (e) => {
     update();
   }
 });
-canvas.addEventListener("webglcontextlost", () => location.reload());
+canvas.addEventListener("webglcontextlost", () => {
+  // Don't warm up again after a crash. Only a job, with its capped attempts, may retry the GPU.
+  sessionStorage.gpuLost = "yes";
+  location.reload();
+});
 class HttpError extends Error {
   constructor(code) {
     super(`HTTP ${code}`);
@@ -95,6 +107,15 @@ async function ready() {
     await sleep(250);
   } while (true);
 }
+// While stopped, keep the queue informed and touch neither the GPU nor new work.
+async function rest() {
+  while (stopped()) {
+    if (mode() !== "busy") await post(mode());
+    issue = "";
+    update();
+    for (let i = 0; i < 50 && stopped(); i++) await sleep(200);
+  }
+}
 async function heartbeat(active) {
   try {
     await post(mode(), active.lease);
@@ -132,7 +153,7 @@ async function processJob(active) {
     progress.value = 0;
     const draw = async (i) => {
       // Yield between frames even when the encoder never fills. Minimized windows don't get rAF.
-      await sleep(0);
+      await turn();
       await ready();
       if (motion) scene.draw(active.clip, i / count);
       else scene.tick(active.clip, active.frame);
@@ -201,18 +222,24 @@ async function loop() {
         message("Ready for renders", "You can minimize this window.");
         status("Connected", "Waiting for a render");
       }
-      if (stopped()) {
-        if (mode() !== "busy") await post(mode());
-        issue = "";
-        update();
-        for (let i = 0; i < 50 && stopped(); i++) await sleep(200);
+      await rest();
+      if (!warmed) {
+        // Try once ahead of the first job. A failure here is retried and reported by that job.
+        warmed = true;
+        message("Loading model…");
+        status("Preparing the model");
+        try {
+          scene = await createScene(canvas, rest);
+        } finally {
+          message("Ready for renders", "You can minimize this window.");
+          status("Connected", "Waiting for a render");
+        }
         continue;
       }
       const active = await post("next");
       issue = "";
       update();
       if (active) await processJob(active);
-      else await sleep(4000);
     } catch (e) {
       disconnected(e);
       await sleep(e.code === 429 ? 30000 : 5000);

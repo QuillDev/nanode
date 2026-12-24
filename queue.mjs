@@ -21,6 +21,7 @@ db.exec(`
     id INTEGER PRIMARY KEY, clip TEXT NOT NULL, frame INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued', lease TEXT UNIQUE, expires INTEGER, result BLOB, gpu TEXT
   );
+  CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
 `);
 
 // No transaction spans network I/O. The CLI can revoke a device mid-upload.
@@ -61,6 +62,13 @@ export function hello(token) {
     db.prepare("INSERT INTO devices (digest, id, created) VALUES (?, ?, ?)").run(digest(secret), id, time);
     return { body: { paired: false, id }, secret };
   });
+}
+
+// True only when claim() has something to do, so a held poll can't return early and spin.
+const live = db.prepare("SELECT 1 FROM jobs WHERE status = 'running' AND expires > ? LIMIT 1");
+const open = db.prepare("SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1");
+export function waiting() {
+  return !live.get(now()) && !!open.get();
 }
 
 function claim(time) {
