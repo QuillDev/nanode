@@ -37,16 +37,15 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 
 /// `live MODEL`
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    provide { stage.Gpu, ui.WindowHost } { run()? }
+    provide { std.Unsafe } { provide { stage.Native, ui.WindowHost } { run()? } }
 }
 
-fn run() needs { std.sys.Host, stage.Gpu, ui.WindowHost } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+fn run() needs { std.sys.Host, stage.Native, ui.WindowHost } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
     let args = std.os.args()
     if args.len() != 1 { fail .Frame }
-    let name: Vec<u8> = Vec.filled(128, 0)
-    if stage.Gpu.open(SIDE.to_u32(), mut name) < 0 { fail .Card }
+    let card = stage.Card.open(SIDE.to_u32())?
     let model = std.sys.Fs.read(args[0])?
-    let avatar = stage.Avatar.new(model.view_of())?
+    let avatar = stage.Avatar.new(mut card, model.view_of())?
 
     let sh = ui.Window.open(WIDTH, HEIGHT, "Nako", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { fail .Card }
@@ -66,8 +65,8 @@ fn run() needs { std.sys.Host, stage.Gpu, ui.WindowHost } fails { std.sys.IoErro
             app.restart = false
         }
         let t = std.f64.fract((now - began).to_f64() / 1e9 / app.clip.seconds())
-        avatar.show(app.clip, t)?
-        if stage.Gpu.read(mut pixels) < 0 { fail .Card }
+        avatar.show(mut card, app.clip, t)?
+        card.read(mut pixels)?
         app.picture = sh.replace_image(app.picture, pixels.view_of(), SIDE, SIDE)
         if app.picture.is_none() { fail .Card }
         frames += 1
@@ -78,5 +77,5 @@ fn run() needs { std.sys.Host, stage.Gpu, ui.WindowHost } fails { std.sys.IoErro
         if !sh.poll_inputs_with(1, mut into, mut w, mut app, text, draw, on) { break }
     }
     let ms = (std.sys.Clock.now() - from) / 1_000_000
-    std.sys.Stdio.write_out("${std.text.from_utf8_lossy(name.view_of()).split("\0")[0]}\n$frames frames in $ms ms\n")?
+    std.sys.Stdio.write_out("${card.name}\n$frames frames in $ms ms\n")?
 }

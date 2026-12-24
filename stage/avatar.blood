@@ -57,14 +57,14 @@ fn value(words: Vec<u32>, i: u64) -> f64 { std.f32.from_bits(words[i]).to_f64() 
 struct Loader { json_end: u64, seen: Vec<(u64, bool)> }
 
 /// Uploads a material's picture the first time it is used. Number 0 is plain white.
-fn Loader.map(mut l: Loader, b: [u8], json: std.json.Cursor, info: Option<std.json.Cursor>, srgb: bool) -> u32 needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+fn Loader.map(mut l: Loader, mut card: Card, b: [u8], json: std.json.Cursor, info: Option<std.json.Cursor>, srgb: bool) -> u32 needs { Native } fails { std.json.Bad, image.Error, Error } {
     let .Some(i) = info else { return 0 }
     let source = json.field("textures")?.index(i.field("index")?.as_u64()?)?.field("source")?.as_u64()?
     for k in 0..l.seen.len() { if l.seen[k].0 == source && l.seen[k].1 == srgb { return (k + 1).to_u32() } }
     let view = json.field("bufferViews")?.index(json.field("images")?.index(source)?.field("bufferView")?.as_u64()?)?
     let at = l.json_end + view.u64_or("byteOffset", 0)?
     let picture = image.decode(b[at..at + view.field("byteLength")?.as_u64()?], image.Caps.default())?
-    check(Gpu.texture(picture.pixels, picture.w, picture.h, if srgb { 1 } else { 0 }))?
+    let _ = card.texture(picture.pixels, picture.w, picture.h, srgb)?
     l.seen.push((source, srgb))
     l.seen.len().to_u32()
 }
@@ -74,7 +74,7 @@ fn triple(c: std.json.Cursor, key: str) -> V fails { std.json.Bad } {
     if v.len() < 3 { V {} } else { vec(v[0], v[1], v[2]) }
 }
 
-fn Loader.look(mut l: Loader, b: [u8], json: std.json.Cursor, material: u64) -> Look needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+fn Loader.look(mut l: Loader, mut card: Card, b: [u8], json: std.json.Cursor, material: u64) -> Look needs { Native } fails { std.json.Bad, image.Error, Error } {
     let m = json.field("materials")?.index(material)?
     let base = m.field("pbrMetallicRoughness")?
     let toon = m.field("extensions")?.field("VRMC_materials_mtoon")?
@@ -92,20 +92,20 @@ fn Loader.look(mut l: Loader, b: [u8], json: std.json.Cursor, material: u64) -> 
         rim_light: toon.f64_or("rimLightingMixFactor", 0.0)?,
         shift_scale: if shift is .Some(s) { s.f64_or("scale", 1.0)? } else { 0.0 },
         width: if toon.str_or("outlineWidthMode", "none")? == "none" { 0.0 } else { toon.f64_or("outlineWidthFactor", 0.0)? },
-        lit_map: l.map(b, json, base.opt_field("baseColorTexture")?, true)?,
-        shade_map: l.map(b, json, toon.opt_field("shadeMultiplyTexture")?, true)?,
-        shift_map: l.map(b, json, shift, false)?,
-        width_map: l.map(b, json, toon.opt_field("outlineWidthMultiplyTexture")?, false)?,
+        lit_map: l.map(mut card, b, json, base.opt_field("baseColorTexture")?, true)?,
+        shade_map: l.map(mut card, b, json, toon.opt_field("shadeMultiplyTexture")?, true)?,
+        shift_map: l.map(mut card, b, json, shift, false)?,
+        width_map: l.map(mut card, b, json, toon.opt_field("outlineWidthMultiplyTexture")?, false)?,
     }
 }
 
 /// Reads the model and puts its meshes and pictures on the card.
-pub fn Avatar.new(b: [u8]) -> Avatar needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+pub fn Avatar.new(mut card: Card, b: [u8]) -> Avatar needs { Native } fails { std.json.Bad, image.Error, Error } {
     let rig = Rig.new(b)?
     let binary = 20 + word(b, 12) + 8
     let json = std.json.Cursor.new(b[20..binary - 8])
     let white: Vec<u8> = Vec.filled(4, 255)
-    if Gpu.texture(white, 1, 1, 0) != 0 { fail .Card }
+    let _ = card.texture(white, 1, 1, false)?
     let loader = Loader { json_end: binary, seen: [] }
     let words: Vec<u32> = []
     let index: Vec<u32> = []
@@ -151,7 +151,7 @@ pub fn Avatar.new(b: [u8]) -> Avatar needs { Gpu } fails { std.json.Bad, image.E
                 let targets = p.field("targets")?
                 for i in FACE { shapes.push(Shape { index: i, at: accessor(json, targets.index(i)?.field("POSITION")?.as_u64()?, binary)?.0 }) }
             }
-            let look = loader.look(b, json, p.field("material")?.as_u64()?)?
+            let look = loader.look(mut card, b, json, p.field("material")?.as_u64()?)?
             parts.push(Part { mesh: mesh, first: first, count: index.len() - first, base: base, look: look })
             nth += 1
         }
@@ -169,7 +169,7 @@ pub fn Avatar.new(b: [u8]) -> Avatar needs { Gpu } fails { std.json.Bad, image.E
         plain(mut words, vec(x - 0.5, 0.5 - y, 0.0), vec(0.0, 0.0, 1.0), x, y)
     }
     for i in [0u32, 2, 1, 2, 3, 1] { index.push(i) }
-    check(Gpu.mesh(words, index))?
+    card.mesh(words, index)?
     // Keep the face shapes' numbers, not the whole file.
     let kept: Vec<Shape> = []
     let moves: Vec<u32> = []
@@ -298,7 +298,7 @@ fn Clip.angle(c: Clip) -> f64 {
 }
 
 /// Draws one moment of a clip. `t` runs from 0 to 1.
-pub fn Avatar.show(mut a: Avatar, clip: Clip, t: f64) needs { Gpu } fails { Error } {
+pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64) needs { Native } fails { Error } {
     let pose = a.rig.pose(clip, t)
     let hop = clip == .Hop
     let sit = clip == .Sit
@@ -366,7 +366,7 @@ pub fn Avatar.show(mut a: Avatar, clip: Clip, t: f64) needs { Gpu } fails { Erro
             a.words[skirt + i * VERTEX + 3 + k] = bits(pose.normals[i * 3 + k])
         }
     }
-    check(Gpu.move_points(skirt, a.words.view_of()[skirt..skirt + count * VERTEX]))?
+    card.move_points(skirt, a.words.view_of()[skirt..skirt + count * VERTEX])?
     let head = parts_of(a.parts, HEAD).base * VERTEX
     let end = parts_of(a.parts, JERSEY).base * VERTEX
     let live: Vec<Shape> = [s for s in a.shapes if pose.face[s.index] != 0.0]
@@ -377,6 +377,6 @@ pub fn Avatar.show(mut a: Avatar, clip: Clip, t: f64) needs { Gpu } fails { Erro
             a.words[head + i * VERTEX + 8 + k] = bits(sum)
         }
     }
-    check(Gpu.move_points(head, a.words.view_of()[head..end]))?
-    check(Gpu.draw(light, bones, f.draws))?
+    card.move_points(head, a.words.view_of()[head..end])?
+    card.draw(light, bones, f.draws)?
 }

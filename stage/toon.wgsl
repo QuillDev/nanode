@@ -126,12 +126,3 @@ fn screen(color: vec3f) -> vec3f {
     let gloss = fresnel * 0.5 / max(facing + clamp(n.z, 0.0, 1.0), 1e-6);
     return vec4f(screen(((sun + sky) * draw.lit + sun * gloss) / PI), 1);
 }
-
-struct Blit { @builtin(position) at: vec4f, @location(0) uv: vec2f }
-@vertex fn blit_vertex(@builtin(vertex_index) i: u32) -> Blit {
-    let uv = vec2f(f32((i << 1) & 2), f32(i & 2));
-    return Blit(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
-}
-@group(0) @binding(0) var blit_source: texture_2d<f32>;
-@group(0) @binding(1) var blit_smooth: sampler;
-@fragment fn blit(p: Blit) -> @location(0) vec4f { return textureSample(blit_source, blit_smooth, p.uv); }
