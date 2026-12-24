@@ -1,0 +1,134 @@
+/// The double-precision math a pose needs. Angles are radians and +Y is up.
+namespace stage
+
+pub const PI: f64 = 3.141_592_653_589_793
+pub const TAU: f64 = 6.283_185_307_179_586
+
+fn sin(x: f64) -> f64 { std.f64.sin(x) }
+fn cos(x: f64) -> f64 { std.f64.cos(x) }
+fn sqrt(x: f64) -> f64 { std.f64.sqrt(x) }
+fn abs(x: f64) -> f64 { std.f64.abs(x) }
+fn tanh(x: f64) -> f64 { std.f64.tanh(x) }
+fn max(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn min(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn single(x: f64) -> f64 { x.to_f32().to_f64() }
+/// Eases from 0 at `a` to 1 at `b`, which may be the smaller.
+fn ramp(x: f64, a: f64, b: f64) -> f64 {
+    let t = min(1.0, max(0.0, (x - a) / (b - a)))
+    t * t * (3.0 - 2.0 * t)
+}
+fn pick(on: bool, a: f64, b: f64) -> f64 { if on { a } else { b } }
+
+@derive(Copy)
+pub struct V { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+pub fn vec(x: f64, y: f64, z: f64) -> V { V { x: x, y: y, z: z } }
+pub fn V.add(a: V, b: V) -> V { vec(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V.sub(a: V, b: V) -> V { vec(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V.times(a: V, s: f64) -> V { vec(a.x * s, a.y * s, a.z * s) }
+pub fn V.dot(a: V, b: V) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V.cross(a: V, b: V) -> V { vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn V.length(a: V) -> f64 { sqrt(a.dot(a)) }
+pub fn V.unit(a: V) -> V {
+    let n = a.length()
+    a.times(1.0 / pick(n == 0.0, 1.0, n))
+}
+pub fn V.turned(v: V, q: Q) -> V {
+    let u = vec(q.x, q.y, q.z)
+    let t = u.cross(v).times(2.0)
+    v.add(t.times(q.w)).add(u.cross(t))
+}
+
+@derive(Copy)
+pub struct Q { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0, pub w: f64 = 1.0 }
+pub fn Q.mul(a: Q, b: Q) -> Q {
+    Q {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y,
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z,
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+pub fn Q.back(q: Q) -> Q { Q { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+pub fn Q.unit(q: Q) -> Q {
+    let n = 1.0 / sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    Q { x: q.x * n, y: q.y * n, z: q.z * n, w: q.w * n }
+}
+pub fn about_x(a: f64) -> Q { Q { x: sin(a / 2.0), w: cos(a / 2.0) } }
+pub fn about_y(a: f64) -> Q { Q { y: sin(a / 2.0), w: cos(a / 2.0) } }
+pub fn about_z(a: f64) -> Q { Q { z: sin(a / 2.0), w: cos(a / 2.0) } }
+/// Turns about X, then the turned Y, then the turned Z.
+pub fn angles(x: f64, y: f64, z: f64) -> Q { about_x(x).mul(about_y(y)).mul(about_z(z)) }
+/// The shortest turn from one unit vector to another.
+pub fn arc(from: V, to: V) -> Q {
+    let w = from.dot(to) + 1.0
+    if w < 2.220446049250313e-16 {
+        return if abs(from.x) > abs(from.z) { Q { x: -from.y, y: from.x, w: 0.0 }.unit() } else { Q { y: -from.z, z: from.y, w: 0.0 }.unit() }
+    }
+    let c = from.cross(to)
+    Q { x: c.x, y: c.y, z: c.z, w: w }.unit()
+}
+pub fn Q.toward(a: Q, to: Q, t: f64) -> Q {
+    if t == 0.0 { return a }
+    if t == 1.0 { return to }
+    let d = a.x * to.x + a.y * to.y + a.z * to.z + a.w * to.w
+    let b = if d < 0.0 { Q { x: -to.x, y: -to.y, z: -to.z, w: -to.w } } else { to }
+    let c = abs(d)
+    if c >= 1.0 { return a }
+    let s = 1.0 - c * c
+    let from = 1.0 - t
+    let into = t
+    if s > 2.220446049250313e-16 {
+        let half = std.f64.atan2(sqrt(s), c)
+        from = sin((1.0 - t) * half) / sqrt(s)
+        into = sin(t * half) / sqrt(s)
+    }
+    Q { x: a.x * from + b.x * into, y: a.y * from + b.y * into, z: a.z * from + b.z * into, w: a.w * from + b.w * into }.unit()
+}
+/// The turn whose axes are three perpendicular unit vectors.
+pub fn basis(x: V, y: V, z: V) -> Q {
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = 0.5 / sqrt(trace + 1.0)
+        return Q { x: (y.z - z.y) * s, y: (z.x - x.z) * s, z: (x.y - y.x) * s, w: 0.25 / s }
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = 2.0 * sqrt(1.0 + x.x - y.y - z.z)
+        return Q { x: 0.25 * s, y: (y.x + x.y) / s, z: (z.x + x.z) / s, w: (y.z - z.y) / s }
+    }
+    if y.y > z.z {
+        let s = 2.0 * sqrt(1.0 + y.y - x.x - z.z)
+        return Q { x: (y.x + x.y) / s, y: 0.25 * s, z: (z.y + y.z) / s, w: (z.x - x.z) / s }
+    }
+    let s = 2.0 * sqrt(1.0 + z.z - x.x - y.y)
+    Q { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: 0.25 * s, w: (x.y - y.x) / s }
+}
+
+/// A 3D transform: three axes and a position.
+@derive(Copy)
+pub struct Place { pub x: V = V { x: 1.0 }, pub y: V = V { y: 1.0 }, pub z: V = V { z: 1.0 }, pub at: V = V {} }
+pub fn place(at: V, q: Q, scale: V) -> Place {
+    Place { x: vec(scale.x, 0.0, 0.0).turned(q), y: vec(0.0, scale.y, 0.0).turned(q), z: vec(0.0, 0.0, scale.z).turned(q), at: at }
+}
+pub fn Place.turn(m: Place, v: V) -> V { m.x.times(v.x).add(m.y.times(v.y)).add(m.z.times(v.z)) }
+pub fn Place.point(m: Place, v: V) -> V { m.turn(v).add(m.at) }
+pub fn Place.mul(a: Place, b: Place) -> Place { Place { x: a.turn(b.x), y: a.turn(b.y), z: a.turn(b.z), at: a.point(b.at) } }
+/// Undoes `m` for one point.
+pub fn Place.undo(m: Place, p: V) -> V {
+    let d = p.sub(m.at)
+    let volume = m.x.dot(m.y.cross(m.z))
+    vec(d.dot(m.y.cross(m.z)) / volume, d.dot(m.z.cross(m.x)) / volume, d.dot(m.x.cross(m.y)) / volume)
+}
+
+fn push(mut out: Vec<u32>, x: f64) { out.push(std.f32.to_bits(x.to_f32())) }
+fn push_v(mut out: Vec<u32>, v: V, w: f64) {
+    push(mut out, v.x)
+    push(mut out, v.y)
+    push(mut out, v.z)
+    push(mut out, w)
+}
+fn push_place(mut out: Vec<u32>, m: Place) {
+    push_v(mut out, m.x, 0.0)
+    push_v(mut out, m.y, 0.0)
+    push_v(mut out, m.z, 0.0)
+    push_v(mut out, m.at, 1.0)
+}

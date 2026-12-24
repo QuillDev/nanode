@@ -1,0 +1,397 @@
+/// The body's movement in each clip, before the skeleton. `t` runs from 0 to 1 and loops.
+namespace stage
+
+@derive(Copy, Eq)
+pub enum Clip { Twirl, Wave, Hop, Peace, Playful, Walk, Turn, Bend, Sit }
+
+pub fn Clip.named(name: str) -> Option<Clip> {
+    match name {
+        "twirl" => .Some(.Twirl),
+        "wave" => .Some(.Wave),
+        "hop" => .Some(.Hop),
+        "peace" => .Some(.Peace),
+        "playful" => .Some(.Playful),
+        "walk" => .Some(.Walk),
+        "turn" => .Some(.Turn),
+        "bend" => .Some(.Bend),
+        "sit" => .Some(.Sit),
+        _ => .None,
+    }
+}
+/// Motion frames in one loop.
+pub fn Clip.frames(c: Clip) -> u64 {
+    match c {
+        .Twirl | .Walk | .Bend => 96,
+        .Wave | .Peace => 84,
+        .Hop => 72,
+        .Playful => 192,
+        .Turn => 120,
+        .Sit => 144,
+    }
+}
+pub fn Clip.seconds(c: Clip) -> f64 {
+    let pace = match c { .Playful => 0.55, .Walk => 0.68, _ => 1.0 }
+    c.frames().to_f64() * pace / 24.0
+}
+fn Clip.gesture(c: Clip) -> bool { c is .Twirl | .Wave | .Hop | .Peace }
+
+@derive(Copy)
+struct Foot { at: V = V {}, pitch: f64 = 0.0, yaw: f64 = 0.0, knee: f64 = 0.0 }
+
+@derive(Copy)
+struct Act {
+    root: V = V {}
+    left: Foot = Foot {}
+    right: Foot = Foot {}
+    step: f64 = 0.0
+    beat: f64 = 0.0
+    yaw: f64 = 0.0
+    roll: f64 = 0.0
+    lean: f64 = 0.0
+    chest: f64 = 0.0
+    seat: f64 = 0.0
+    dip: f64 = 0.0
+    look: f64 = 0.0
+    glance: f64 = 0.0
+    accent: f64 = 0.0
+    tilt: f64 = 0.0
+    nod: f64 = 0.0
+    smile: f64 = 0.0
+    squeeze: f64 = 0.0
+    wink: f64 = 0.0
+    flare: f64 = 0.0
+    raise: f64 = 0.0
+    wave: f64 = 0.0
+    open: f64 = 0.0
+    wind: f64 = 0.0
+    // How far each thigh is lifted. Filled in by the skeleton.
+    left_leg: f64 = 0.0
+    right_leg: f64 = 0.0
+}
+
+fn hold(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { ramp(t, a, b) - ramp(t, c, d) }
+
+/// A planted shoe rolls from heel to toe. The low points on the sole are the pivots, so the ankle can rise
+/// without lifting the whole foot. Returns the ankle's height and how far it rolls forward.
+fn sole(pitch: f64) -> (f64, f64) {
+    let c = cos(pitch)
+    let s = sin(pitch)
+    let height = max(max(0.1126 * c - 0.069 * s, 0.1126 * c + 0.11 * s), max(0.111 * c + 0.128 * s, 0.106 * c + 0.164 * s))
+    (height, pick(pitch > 0.0, 0.162, -0.069) * (1.0 - c) + 0.11 * s)
+}
+
+fn sneaker(phase: f64, side: f64, accent: f64) -> Foot {
+    let end = 0.555
+    let swing = (phase - end) / (1.0 - end)
+    let push = ramp(phase, 0.438, 0.65) - ramp(phase, 0.65, 0.835)
+    let heel = 1.0 - ramp(phase, 0.0, 0.115) + ramp(phase, 0.805, 0.966)
+    let pitch = (0.415 + 0.085 * accent) * push - 0.115 * heel
+    let (height, roll) = sole(pitch)
+    let arch = sin(PI * swing)
+    let clearance = pick(phase > end, (0.047 + 0.021 * accent) * arch * arch, 0.0)
+    let stride = 0.187 - 0.374 * phase / end + 0.374 * ramp(swing, 0.0, 1.0) / end
+    let out = 0.062 + 0.012 * ramp(phase, end, 0.718) * (1.0 - ramp(phase, 0.718, 0.97))
+    Foot { at: vec(side * out, height + clearance, 0.0933 + stride + roll), pitch: pitch, yaw: side * 0.046, knee: side * 0.036 }
+}
+
+fn playful(t: f64) -> Act {
+    let cycle = t * 4.0
+    let step = cycle * TAU
+    let bar = t * TAU
+    // One quick look over, not a head turn on every stride.
+    let look = ramp(t, 0.17, 0.3) - ramp(t, 0.383, 0.543)
+    let accent = 0.5 + 0.5 * cos(bar - 1.8)
+    let swing = cos(step - 0.16)
+    let bounce = 0.5 - 0.5 * cos(2.0 * step - 0.65)
+    let root = vec(
+        0.031 * sin(step - 0.18),
+        -0.035 + (0.025 + 0.0015 * accent) * bounce + 0.01 * cos(2.0 * step + 0.84) + 0.005 * cos(4.0 * step + 0.18),
+        0.0,
+    )
+    Act {
+        root: root,
+        left: sneaker(std.f64.fract(cycle), 1.0, accent),
+        right: sneaker(std.f64.fract(cycle + 0.5), -1.0, 1.0 - accent * 0.46),
+        step: step,
+        beat: sin(step),
+        look: look,
+        accent: accent,
+        glance: ramp(t, 0.144, 0.196) - ramp(t, 0.39, 0.457),
+        yaw: -0.088 * swing,
+        roll: 0.037 * sin(step - 0.18),
+        lean: 0.046 + 0.022 * sin(2.0 * step - 0.75) - 0.026 * look,
+        chest: 0.165 * cos(step - 0.33) - 0.055 * look,
+        smile: 0.144 + 0.121 * look,
+    }
+}
+
+fn gesture(clip: Clip, t: f64) -> Act {
+    let swing = sin(t * TAU)
+    let breath = cos(t * TAU * 2.0)
+    let a = Act { lean: 0.027, root: vec(0.0, -0.009, 0.0), smile: 0.16 }
+    let pivot = 0.0
+    let kick = 0.0
+    let push = 0.0
+    let air = 0.0
+    let ball = vec(0.073, 0.0, 0.2553)
+    match clip {
+        .Twirl => {
+            // Rotate the hips and both ankles around the ball of the planted left foot.
+            let center = vec(-0.0032, 0.0, 0.1062)
+            let wind = hold(t, 0.01, 0.139, 0.139, 0.243)
+            let follow = hold(t, 0.51, 0.62, 0.62, 0.76)
+            let settle = hold(t, 0.589, 0.68, 0.68, 0.796)
+            let balance = hold(t, 0.109, 0.28, 0.565, 0.774)
+            pivot = TAU * ramp(t, 0.185, 0.62)
+            push = 0.238 * hold(t, 0.136, 0.277, 0.547, 0.689)
+            kick = hold(t, 0.163, 0.297, 0.537, 0.666)
+            a.yaw = pivot - 0.123 * wind + 0.117 * follow
+            a.roll = 0.036 * balance - 0.026 * wind + 0.015 * swing
+            let root = vec(0.061 * balance - 0.019 * wind, -0.009 - 0.037 * wind + 0.024 * balance - 0.037 * settle, 0.079 * balance)
+            a.root = root.add(center).sub(ball).turned(about_y(pivot)).add(ball).sub(center)
+            a.lean += 0.056 * wind - 0.038 * balance + 0.082 * settle
+            a.chest = -0.156 * wind + 0.214 * hold(t, 0.14, 0.24, 0.305, 0.47) - 0.122 * hold(t, 0.454, 0.625, 0.625, 0.79)
+            a.look = 0.286 * hold(t, 0.094, 0.216, 0.26, 0.391) + 0.294 * hold(t, 0.399, 0.502, 0.502, 0.621) - 0.123 * follow
+            a.nod = 0.063 * wind - 0.108 * balance + 0.053 * settle
+            a.tilt = 0.088 * wind - 0.066 * balance + 0.171 * hold(t, 0.566, 0.708, 0.81, 1.0)
+            a.flare = hold(t, 0.152, 0.342, 0.487, 0.697)
+            a.open = hold(t, 0.131, 0.315, 0.573, 0.812)
+            a.wind = wind
+            a.smile += 0.215 * hold(t, 0.13, 0.28, 0.773, 0.973)
+            a.squeeze = hold(t, 0.539, 0.611, 0.669, 0.735)
+        }
+        .Hop => {
+            let load = hold(t, 0.046, 0.252, 0.252, 0.35)
+            let land = hold(t, 0.479, 0.559, 0.559, 0.748)
+            let u = min(1.0, max(0.0, (t - 0.336) / 0.154))
+            let arch = sin(PI * u)
+            air = 0.115 * 4.0 * u * (1.0 - u)
+            kick = 0.69 * arch * arch
+            push = 0.31 * hold(t, 0.263, 0.375, 0.46, 0.559)
+            a.root = vec(-0.013 * swing, -0.01 + air + 0.026 * arch - 0.089 * load - 0.076 * land, -0.044 * (load + land))
+            a.yaw = 0.038 * swing
+            a.lean += 0.162 * load + 0.144 * land - 0.069 * kick
+            a.chest = -0.063 * swing
+            a.nod = 0.107 * load + 0.119 * land - 0.091 * kick
+            a.tilt = -0.148 * hold(t, 0.19, 0.38, 0.531, 0.795) + 0.059 * hold(t, 0.56, 0.74, 0.74, 0.98)
+            a.open = hold(t, 0.219, 0.41, 0.473, 0.693)
+            a.wind = load
+            a.smile += 0.288 * hold(t, 0.22, 0.375, 0.622, 0.94)
+            a.squeeze = hold(t, 0.291, 0.362, 0.492, 0.563)
+        }
+        _ => {
+            let peace = clip == .Peace
+            let pose = hold(t, 0.071, 0.347, 0.68, 0.966)
+            let accent = hold(t, 0.261, 0.413, 0.512, 0.697)
+            a.raise = hold(t, 0.084, 0.304, 0.714, 0.923)
+            a.wave = pick(peace, 0.0, sin((t - 0.301) * TAU * 5.4) * hold(t, 0.236, 0.34, 0.642, 0.769))
+            a.root = vec(
+                -0.039 * pose + 0.008 * swing,
+                -0.011 - 0.003 * breath - 0.019 * hold(t, 0.03, 0.133, 0.133, 0.273) - 0.009 * accent,
+                0.006 * pose,
+            )
+            a.yaw = -0.098 * pose
+            a.roll = -0.041 * pose
+            a.lean += pick(peace, 0.119, 0.048) * pose
+            a.chest = pick(peace, -0.171, -0.082) * pose
+            a.look = -a.yaw - a.chest + 0.023 * swing
+            a.nod = pick(peace, 0.047, -0.028) * pose + 0.046 * accent
+            a.tilt = pick(peace, -0.156, 0.161) * pose - 0.049 * accent + 0.026 * swing
+            a.smile += pick(peace, 0.256, 0.182) * pose
+            a.wink = pick(peace, hold(t, 0.322, 0.39, 0.548, 0.619), 0.0)
+            push = pick(peace, 0.325, 0.155) * pose
+        }
+    }
+    let hop = clip == .Hop
+    a.left = planted(1.0, 0.0, push, air, pivot, hop, ball)
+    a.right = planted(-1.0, kick, push, air, pivot, hop, ball)
+    a
+}
+
+fn planted(side: f64, free: f64, push: f64, air: f64, pivot: f64, hop: bool, ball: V) -> Foot {
+    let pitch = pick(side > 0.0 || hop, push + 0.4 * free, 0.59 * free)
+    let (height, roll) = sole(pitch)
+    let at = vec(side * pick(hop, 0.094, 0.073) - 0.019 * free, height + air + 0.125 * free, 0.0933 + roll - 0.269 * free)
+    Foot { at: at.sub(ball).turned(about_y(pivot)).add(ball), pitch: pitch, yaw: pivot, knee: pivot + side * (0.056 + 0.135 * free) }
+}
+
+fn act(clip: Clip, t: f64) -> Act {
+    if clip.gesture() { return gesture(clip, t) }
+    if clip == .Playful { return playful(t) }
+    let walk = clip == .Walk
+    let turn = clip == .Turn
+    let step = pick(walk, 2.0 * t * TAU, 0.0)
+    let beat = sin(step)
+    let weight = cos(step)
+    let dip = pick(clip == .Bend, hold(t, 0.08, 0.41, 0.53, 0.9), 0.0)
+    let seat = pick(clip == .Sit, hold(t, 0.075, 0.322, 0.64, 0.915), 0.0)
+    let pivot = pick(turn, hold(t, 0.085, 0.425, 0.565, 0.915), 0.0)
+    let heading = pivot * 1.35
+    let shift = -0.033 * (hold(t, 0.025, 0.1, 0.175, 0.25) - hold(t, 0.25, 0.325, 0.405, 0.48) - hold(t, 0.505, 0.58, 0.655, 0.73) + hold(t, 0.735, 0.81, 0.89, 0.965))
+    let lift = pick(walk, 0.009 * (1.0 - cos(2.0 * step)), 0.0)
+    let root = vec(
+        pick(walk, 0.031 * beat, pick(turn, shift, 0.0)),
+        -(dip * 0.123 + seat * 0.243) + lift - pick(walk, 0.022, 0.004) - 0.006 * sin(PI * pivot),
+        -0.318 * seat - 0.082 * dip,
+    ).turned(about_y(heading))
+    if turn { root = root.add(vec(0.0, 0.0, 0.054).turned(about_y(heading))).sub(vec(0.0, 0.0, 0.054)) }
+    let sway = sin(TAU * t)
+    Act {
+        root: root,
+        left: stepping(clip, t, 1.0, heading, dip),
+        right: stepping(clip, t, -1.0, heading, dip),
+        step: step,
+        beat: beat,
+        yaw: heading - pick(walk, 0.049 * weight, 0.0),
+        lean: 0.018 + 0.44 * dip + seat * (0.078 + 0.21 * (1.0 - seat)) + 0.014 * sway,
+        chest: pick(turn, 0.151 * sway, pick(walk, 0.079 * weight, 0.045 * sway)),
+        seat: seat,
+        dip: dip,
+    }
+}
+
+fn stepping(clip: Clip, t: f64, side: f64, heading: f64, dip: f64) -> Foot {
+    let right = side < 0.0
+    let walk = clip == .Walk
+    let turn = clip == .Turn
+    let phase = std.f64.fract(t * 2.0 + pick(right, 0.5, 0.0))
+    let up = walk && phase > 0.54
+    let arch = sin(PI * (phase - 0.54) / 0.46)
+    let rise = pick(up, arch * arch, 0.0)
+    let stride = pick(walk, 0.156 * pick(phase < 0.54, cos(phase * PI / 0.54), 2.0 * ramp(phase, 0.54, 1.0) - 1.0), 0.0)
+    let travel = pick(turn, pick(right, hold(t, 0.265, 0.42, 0.575, 0.73), hold(t, 0.09, 0.245, 0.75, 0.905)), 0.0)
+    let hump = sin(PI * travel) * sin(PI * travel)
+    let at = vec(
+        pick(right, -0.0608, 0.0606) + side * (0.004 + 0.012 * dip + pick(turn, 0.019 + 0.028 * hump, 0.0)),
+        0.1126 + rise * 0.064 + 0.083 * hump,
+        0.0933 + stride,
+    )
+    if turn {
+        let heel = vec(-0.0032, 0.0, 0.052)
+        at = at.sub(heel).turned(about_y(travel * 1.35)).add(heel)
+    }
+    Foot {
+        at: at,
+        yaw: travel * 1.35,
+        knee: travel * 0.53 + heading * 0.61,
+        pitch: pick(walk, rise * (0.26 + 0.18 * sin(TAU * (phase - 0.54) / 0.46)), 0.0),
+    }
+}
+
+/// What hair, tail and hem do after the body moves, for one whole loop. Seeking to a frame gives the same
+/// follow-through as playing up to it.
+struct Follow { n: u64, tracks: Vec<Vec<f64>>, tail: Vec<f64> }
+
+struct Keys { x: Vec<f64>, y: Vec<f64>, z: Vec<f64>, yaw: Vec<f64>, twist: Vec<f64>, lean: Vec<f64> }
+
+fn Follow.new(clip: Clip) -> Follow {
+    let n = clip.frames() * 4
+    let dt = clip.seconds() / n.to_f64()
+    let k = Keys { x: [], y: [], z: [], yaw: [], twist: [], lean: [] }
+    for i in 0..n {
+        let a = act(clip, i.to_f64() / n.to_f64())
+        k.x.push(a.root.x)
+        k.y.push(a.root.y)
+        k.z.push(a.root.z)
+        k.yaw.push(a.yaw)
+        k.twist.push(a.yaw + a.chest * pick(clip == .Turn, 2.6, 0.28))
+        k.lean.push(a.lean)
+    }
+    // A twirl ends a full turn on from where it began.
+    let lap = pick(clip == .Twirl, TAU, 0.0)
+    let g = clip.gesture()
+    let tracks: Vec<Vec<f64>> = [
+        trail(k.x, dt, 0.0, 13.0, 0.52, g, 0.019),
+        trail(k.y, dt, 0.0, 14.0, 0.49, g, 0.024),
+        trail(k.z, dt, 0.0, 13.0, 0.52, g, 0.019),
+        trail(k.yaw, dt, lap, 15.0, 0.55, g, 0.194),
+        trail(k.twist, dt, lap, 10.0, 0.55, g, 0.217),
+        trail(k.y, dt, 0.0, 10.0, 0.5, g, 0.039),
+        trail(k.lean, dt, 0.0, 10.0, 0.6, g, 0.066),
+        trail(k.x, dt, 0.0, 9.0, 0.62, g, 0.026),
+    ]
+    Follow { n: n, tracks: move tracks, tail: wag(clip, k, dt) }
+}
+
+/// A damped spring chasing `drive` around the loop three times, keeping how far it lags on the last.
+fn trail(drive: Vec<f64>, dt: f64, lap: f64, f: f64, damp: f64, limited: bool, limit: f64) -> Vec<f64> {
+    let n = drive.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let x = drive[0]
+    let v = 0.0
+    for i in 0..3 * n {
+        let goal = drive[i % n] + lap * (i / n).to_f64()
+        v += dt * ((goal - x) * f * f - 2.0 * f * damp * v)
+        x += dt * v
+        out[i % n] = single(x - goal)
+    }
+    if limited { for j in 0..n { out[j] = single(limit * tanh(out[j] / limit)) } }
+    out
+}
+
+/// The base of the tail stays seated in the skirt vent. Drive the next joint and let the softer links trail it.
+fn wag(clip: Clip, k: Keys, dt: f64) -> Vec<f64> {
+    let n = k.x.len()
+    let cycles = match clip { .Walk => 2.0, .Playful | .Sit => 4.0, _ => 3.0 }
+    let g = clip.gesture()
+    let drive: Vec<V> = []
+    for i in 0..n {
+        let p = (i + n - 1) % n
+        let q = (i + 1) % n
+        let yaw = k.yaw[i]
+        let ax = pull(k.x[q] + k.x[p] - 2.0 * k.x[i], dt, g)
+        let lift = pull(k.y[q] + k.y[p] - 2.0 * k.y[i], dt, g)
+        let az = pull(k.z[q] + k.z[p] - 2.0 * k.z[i], dt, g)
+        let delta = k.yaw[q] - k.yaw[p]
+        let spin = pick(clip == .Twirl, 3.0 * tanh(std.f64.atan2(sin(delta), cos(delta)) / (6.0 * dt)), delta / (2.0 * dt))
+        let side = ax * cos(yaw) - az * sin(yaw)
+        let forward = az * cos(yaw) + ax * sin(yaw)
+        // A relaxed wag continues through a pause in the body's movement.
+        let t = TAU * i.to_f64() / n.to_f64()
+        let phase = cycles * t + 0.29 * sin(t + 0.4) - 0.85
+        let swish = sin(phase) * (0.84 + 0.16 * cos(t - 0.8))
+        drive.push(vec(
+            -0.052 + 0.102 * cos(phase + 0.52) - 0.04 * forward,
+            -0.229 + 0.303 * swish - 0.112 * spin + 0.029 * side,
+            -0.069 - 0.177 * cos(phase) - 0.033 * lift + 0.048 * forward,
+        ))
+    }
+    let bend: Vec<f64> = [1.0, 0.31, 0.18]
+    let angle: Vec<f64> = Vec.filled(9, 0.0)
+    let speed: Vec<f64> = Vec.filled(9, 0.0)
+    let out: Vec<f64> = []
+    for frame in 0..3 * n {
+        let d = drive[frame % n]
+        for j in 0..9u64 {
+            let link = j / 3
+            let f = 12.0 - link.to_f64()
+            let goal = if link > 0 { angle[j - 3] } else if j == 0 { d.x } else if j == 1 { d.y } else { d.z }
+            speed[j] += dt * (f * f * (goal - angle[j]) - 1.36 * f * speed[j])
+            angle[j] += dt * speed[j]
+            if frame >= 2 * n { out.push(angle[j] * bend[link]) }
+        }
+    }
+    out
+}
+fn pull(d: f64, dt: f64, limited: bool) -> f64 {
+    let v = d / (dt * dt)
+    if limited { 4.0 * tanh(v / 4.0) } else { v }
+}
+
+/// Reads a loop of `n` rows of `width` values at `t`, between rows. Returns the two row starts and the mix.
+fn between(t: f64, n: u64, width: u64) -> (u64, u64, f64) {
+    let at = t * n.to_f64()
+    let i = std.f64.floor(at)
+    let row = i.to_u64()
+    (row % n * width, (row + 1) % n * width, at - i)
+}
+fn Follow.sway(f: Follow, k: u64, t: f64) -> f64 {
+    let (a, b, u) = between(t, f.n, 1)
+    f.tracks[k][a] * (1.0 - u) + u * f.tracks[k][b]
+}
+fn Follow.link(f: Follow, link: u64, t: f64) -> V {
+    let (a, b, u) = between(t, f.n, 9)
+    let j = link * 3
+    let k = 1.0 - u
+    vec(f.tail[a + j] * k + f.tail[b + j] * u, f.tail[a + j + 1] * k + f.tail[b + j + 1] * u, f.tail[a + j + 2] * k + f.tail[b + j + 2] * u)
+}

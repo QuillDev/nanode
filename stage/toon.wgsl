@@ -115,6 +115,18 @@ fn screen(color: vec3f) -> vec3f {
     return vec4f(vec3f(38, 48, 71) / 255, fade * draw.width);
 }
 
+// The stool: a plain matte surface under the same lights.
+@fragment fn solid(p: Point) -> @location(0) vec4f {
+    let n = normalize(p.normal);
+    let facing = clamp(dot(n, light.sun.xyz), 0.0, 1.0);
+    let sun = light.sun_color.rgb * facing;
+    let sky = mix(light.ground.rgb, light.sky.rgb, 0.5 * dot(n, light.up.xyz) + 0.5);
+    let grazing = clamp(normalize(light.sun.xyz + vec3f(0, 0, 1)).z, 0.0, 1.0);
+    let fresnel = mix(0.04, 1.0, exp2((-5.55473 * grazing - 6.98316) * grazing));
+    let gloss = fresnel * 0.5 / max(facing + clamp(n.z, 0.0, 1.0), 1e-6);
+    return vec4f(screen(((sun + sky) * draw.lit + sun * gloss) / PI), 1);
+}
+
 struct Blit { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @vertex fn blit_vertex(@builtin(vertex_index) i: u32) -> Blit {
     let uv = vec2f(f32((i << 1) & 2), f32(i & 2));

@@ -9,8 +9,8 @@ static const char SHADER[] = {
 #embed "toon.wgsl"
 };
 
-enum { MOST_TEXTURES = 64, MOST_DRAWS = 128, VERTEX = 64, RECORD = 272, UNIFORM = 240, STRIDE = 256, LIGHT = 96, SAMPLES = 4 };
-typedef enum { SURFACE, INK, SHADOW, KINDS } Kind;
+enum { MOST_TEXTURES = 64, MOST_DRAWS = 128, VERTEX = 64, RECORD = 272, KIND = 208, UNIFORM = 240, STRIDE = 256, LIGHT = 96, SAMPLES = 4 };
+typedef enum { SURFACE, INK, SHADOW, SOLID, KINDS } Kind;
 #define COLOR WGPUTextureFormat_RGBA8Unorm
 #define DEPTH WGPUTextureFormat_Depth24Plus
 
@@ -97,10 +97,11 @@ static void pipelines(void) {
         .color = { WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha },
         .alpha = { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha },
     };
-    const WGPUCullMode cull[KINDS] = { WGPUCullMode_None, WGPUCullMode_Front, WGPUCullMode_Back };
+    const WGPUCullMode cull[KINDS] = { WGPUCullMode_None, WGPUCullMode_Front, WGPUCullMode_Back, WGPUCullMode_Back };
+    const char *paint[KINDS] = { "toon", "toon", "shadow", "solid" };
     for (int kind = 0; kind < KINDS; kind++) {
         WGPUColorTargetState target = { .format = COLOR, .blend = kind == SHADOW ? &blend : NULL, .writeMask = WGPUColorWriteMask_All };
-        WGPUFragmentState fragment = { .module = g.shader, .entryPoint = text(kind == SHADOW ? "shadow" : "toon"), .targetCount = 1, .targets = &target };
+        WGPUFragmentState fragment = { .module = g.shader, .entryPoint = text(paint[kind]), .targetCount = 1, .targets = &target };
         WGPUDepthStencilState depth = {
             .format = DEPTH, .depthWriteEnabled = kind == SHADOW ? WGPUOptionalBool_False : WGPUOptionalBool_True, .depthCompare = WGPUCompareFunction_LessEqual,
             .stencilFront = { .compare = WGPUCompareFunction_Always, .failOp = WGPUStencilOperation_Keep, .depthFailOp = WGPUStencilOperation_Keep, .passOp = WGPUStencilOperation_Keep },
@@ -154,12 +155,18 @@ int64_t stage_open(uint32_t side, uint8_t *name, size_t n) {
     return (int64_t)m;
 }
 
-int32_t stage_mesh(const uint8_t *vertices, size_t vn, const uint8_t *indices, size_t in) {
-    if (!g.device || g.vertices || vn % VERTEX || in % 4) return -1;
-    g.vertices = buffer(WGPUBufferUsage_Vertex, g.vertex_bytes = vn);
-    g.indices = buffer(WGPUBufferUsage_Index, g.index_bytes = in);
-    wgpuQueueWriteBuffer(g.queue, g.vertices, 0, vertices, vn);
-    wgpuQueueWriteBuffer(g.queue, g.indices, 0, indices, in);
+int32_t stage_mesh(const uint32_t *vertices, size_t vn, const uint32_t *indices, size_t in) {
+    if (!g.device || g.vertices || !vn || !in || vn * 4 % VERTEX) return -1;
+    g.vertices = buffer(WGPUBufferUsage_Vertex, g.vertex_bytes = vn * 4);
+    g.indices = buffer(WGPUBufferUsage_Index, g.index_bytes = in * 4);
+    wgpuQueueWriteBuffer(g.queue, g.vertices, 0, vertices, vn * 4);
+    wgpuQueueWriteBuffer(g.queue, g.indices, 0, indices, in * 4);
+    return g.failed ? -1 : 0;
+}
+
+int32_t stage_move(uint64_t from, const uint32_t *words, size_t n) {
+    if (!g.vertices || from > g.vertex_bytes / 4 || n > g.vertex_bytes / 4 - from) return -1;
+    wgpuQueueWriteBuffer(g.queue, g.vertices, from * 4, words, n * 4);
     return g.failed ? -1 : 0;
 }
 
@@ -206,7 +213,8 @@ int32_t stage_texture(const uint8_t *rgba, size_t n, uint32_t w, uint32_t h, int
 }
 
 // Draws one frame. Each record is the shader's `Draw`, then first index, index count, base vertex, 0 and four texture numbers.
-int32_t stage_draw(const uint8_t *light, size_t ln, const uint8_t *bones, size_t bn, const uint8_t *draws, size_t dn) {
+int32_t stage_draw(const uint32_t *light, size_t ln, const uint32_t *bones, size_t bn, const uint32_t *draws, size_t dn) {
+    ln *= 4, bn *= 4, dn *= 4;
     if (!g.vertices || ln != LIGHT || !bn || bn % 64 || dn % RECORD || dn / RECORD > MOST_DRAWS) return -1;
     if (bn > g.bone_bytes) {
         if (g.bones) wgpuBufferRelease(g.bones);
@@ -219,7 +227,7 @@ int32_t stage_draw(const uint8_t *light, size_t ln, const uint8_t *bones, size_t
     WGPUBindGroupEntry record = { .binding = 0, .buffer = g.draws, .size = UNIFORM };
     WGPUBindGroup each = wgpuDeviceCreateBindGroup(g.device, &(WGPUBindGroupDescriptor){ .layout = g.groups[1], .entryCount = 1, .entries = &record });
     float clear[4];
-    memcpy(clear, light + 80, sizeof clear);
+    memcpy(clear, light + 20, sizeof clear);
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(g.device, NULL);
     WGPURenderPassColorAttachment color = { .view = g.color, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .resolveTarget = g.resolved,
         .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Discard, .clearValue = { clear[0], clear[1], clear[2], clear[3] } };
@@ -229,9 +237,9 @@ int32_t stage_draw(const uint8_t *light, size_t ln, const uint8_t *bones, size_t
     wgpuRenderPassEncoderSetIndexBuffer(pass, g.indices, WGPUIndexFormat_Uint32, 0, g.index_bytes);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, shared, 0, NULL);
     for (uint32_t i = 0; i < dn / RECORD; i++) {
-        const uint8_t *at = draws + i * RECORD;
+        const uint8_t *at = (const uint8_t *)draws + i * RECORD;
         uint32_t kind, call[8], offset = i * STRIDE;
-        memcpy(&kind, at + 208, 4);
+        memcpy(&kind, at + KIND, 4);
         memcpy(call, at + UNIFORM, sizeof call);
         if (kind >= KINDS) { g.failed = 1; break; }
         wgpuQueueWriteBuffer(g.queue, g.draws, offset, at, UNIFORM);

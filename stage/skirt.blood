@@ -1,0 +1,146 @@
+/// The pleated skirt. Its panels open over the thighs, and the loose hem lags and rebounds.
+namespace stage
+
+const HEM: u64 = 32
+
+@derive(Copy)
+struct Pleat {
+    slot: u64, u: f64, i: u64, x: f64, y: f64, z: f64, l: f64
+    front: f64, cross: f64, flap: f64, bias: f64, free: f64, hang: f64
+}
+struct Skirt { rest: Vec<f64>, index: Vec<u64>, pleats: Vec<Pleat> }
+
+fn Skirt.new(b: [u8], json: std.json.Cursor, binary: u64) -> Skirt fails { std.json.Bad } {
+    let part = json.field("meshes")?.index(1)?.field("primitives")?.index(0)?
+    let (at, count) = accessor(json, part.field("attributes")?.field("POSITION")?.as_u64()?, binary)?
+    let rest: Vec<f64> = [float(b, at + i * 4) for i in 0..count * 3]
+    let (from, n) = accessor(json, part.field("indices")?.as_u64()?, binary)?
+    let index: Vec<u64> = [b[from + i * 2].to_u64() + b[from + i * 2 + 1].to_u64() * 256 for i in 0..n]
+    let pleats: Vec<Pleat> = []
+    for i in 0..count {
+        let x = rest[i * 3]
+        let y = rest[i * 3 + 1]
+        let z = rest[i * 3 + 2]
+        let l = 0.948 - y
+        if l <= 0.0 { continue }
+        let side = std.f64.atan2(x * 0.73, z - 0.1)
+        let slot = (1.0 + side / TAU) * HEM.to_f64()
+        let k = std.f64.floor(slot)
+        let front = cos(side)
+        pleats.push(Pleat {
+            slot: k.to_u64() % HEM, u: slot - k, i: i, x: x, y: y, z: z, l: l,
+            front: front, cross: sin(side), flap: ramp(front, -0.17, 0.57), bias: ramp(x, -0.091, 0.091),
+            free: ramp(l, 0.055, 0.257), hang: ramp(0.855 - y, 0.0, 0.16),
+        })
+    }
+    Skirt { rest: move rest, index: move index, pleats: move pleats }
+}
+
+/// An elastic ring around the loose part of the hem. Its nodes lag and rebound, but can't fall back through
+/// the thigh that holds them up.
+fn Rig.solve_hem(mut r: Rig, clip: Clip) -> Vec<f64> {
+    let frames = clip.frames() * 2
+    let dt = clip.seconds() / frames.to_f64()
+    let floor: Vec<f64> = []
+    for i in 0..frames {
+        let a = r.stand(clip, i.to_f64() / frames.to_f64())
+        let high = max(a.left_leg, a.right_leg)
+        for k in 0..HEM {
+            let phi = k.to_f64() * TAU / HEM.to_f64()
+            let bias = ramp(sin(phi), -0.57, 0.57)
+            let lift = a.left_leg * bias + a.right_leg * (1.0 - bias)
+            floor.push(single(max(0.0, lift * 0.68 + high * 0.32 - 0.064) * ramp(cos(phi), -0.22, 0.64)))
+        }
+    }
+    let x: Vec<f64> = [floor[k] for k in 0..HEM]
+    let v: Vec<f64> = Vec.filled(HEM, 0.0)
+    let out: Vec<f64> = []
+    for i in 0..frames * 3 {
+        let row = i % frames * HEM
+        for k in 0..HEM {
+            let stretch = x[(k + 1) % HEM] + x[(k + HEM - 1) % HEM] - 2.0 * x[k]
+            v[k] = single(v[k] + dt * (140.0 * stretch - 212.0 * (x[k] - floor[row + k]) - 14.0 * v[k]))
+        }
+        for k in 0..HEM {
+            x[k] = single(x[k] + v[k] * dt)
+            if x[k] < floor[row + k] {
+                x[k] = floor[row + k]
+                v[k] = max(0.0, v[k])
+            }
+            if i >= frames * 2 { out.push(single(min(0.175, x[k] - floor[row + k]))) }
+        }
+    }
+    out
+}
+fn Rig.hem_at(r: Rig, at: u64, t: f64) -> Vec<f64> {
+    let (a, b, u) = between(t, r.loops[at].clip.frames() * 2, HEM)
+    [single(r.loops[at].hem[a + k] * (1.0 - u) + u * r.loops[at].hem[b + k]) for k in 0..HEM]
+}
+
+fn Skirt.drape(s: Skirt, clip: Clip, a: Act, sway: Vec<f64>, hem: Vec<f64>) -> Vec<f64> {
+    let out = s.rest.clone()
+    let dx = sway[0]
+    let dy = sway[1]
+    let dz = sway[2]
+    let twist = sway[3]
+    let high = max(a.left_leg, a.right_leg)
+    let deep = ramp(high, 0.43, 1.26)
+    let sitting = ramp(a.seat, 0.64, 1.0)
+    let turn = clip == .Turn
+    for p in s.pleats {
+        // The pleats open over the advancing thigh. The center borrows lift from both legs, and the side
+        // panels take up the difference.
+        let local = a.left_leg * p.bias + a.right_leg * (1.0 - p.bias)
+        let angle = max(0.0, local * 0.68 + high * 0.32 - 0.064)
+        let hip = ramp(p.l, 0.0, 0.077)
+        let wide = ramp(p.front, -0.22, 0.64)
+        let thigh = ramp(p.front, 0.16, 0.75)
+        let bounce = hem[p.slot] * (1.0 - p.u) + hem[(p.slot + 1) % HEM] * p.u
+        let tilt = 0.74 * p.free * bounce * (1.0 - deep) + angle * (0.69 + 0.42 * deep - 0.126 * p.free * deep) * wide * ramp(p.l, -0.012, 0.034)
+        let f = p.free * p.flap
+        let loose = (1.0 - sitting) * p.hang
+        let x = p.x + p.cross * ((0.01 * angle + 0.007 * deep) * hip - 0.038 * sitting * p.free)
+        let y = p.y + p.l * (1.0 - cos(tilt)) - 0.033 * deep * p.free * wide * (1.0 - thigh) - 0.009 * deep * p.free * thigh * ramp(abs(p.x), 0.067, 0.0)
+        // Relax the span onto the lap without pulling out the pleats around the sides.
+        y -= sitting * thigh * (0.026 * ramp(p.l, 0.042, 0.14) - 0.013 * ramp(p.l, 0.188, 0.253))
+        let z = p.z + p.l * sin(tilt) - 0.056 * deep * f + (0.007 + pick(turn, 0.005, 0.0)) * wide * hip
+        z += 0.009 * wide * deep * ramp(p.l, 0.0, 0.028) * (1.0 - p.free)
+        x += loose * (0.84 * dx + twist * (p.z - 0.1) * 0.77)
+        y += loose * dy * 0.39
+        z += loose * (dz * 0.46 - twist * p.x * 0.67) + p.free * p.flap * dy * 0.57
+        if a.flare != 0.0 {
+            // Keep the center back fitted around the tail vent.
+            let flare = p.free * a.flare * ramp(p.front, -0.99, -0.42)
+            x += 0.047 * flare * p.cross
+            z += 0.034 * flare * p.front
+            y += 0.006 * flare
+        }
+        z += 0.109 * sitting * ramp(p.y, 0.826, 0.687) * ramp(p.front, 0.08, -0.98)
+        y += sitting * ramp(p.front, 0.27, -0.34) * ramp(p.y, 0.83, 0.687) * 0.051
+        out[p.i * 3] = single(x)
+        out[p.i * 3 + 1] = single(y)
+        out[p.i * 3 + 2] = single(z)
+    }
+    out
+}
+
+fn corner(p: Vec<f64>, i: u64) -> V { vec(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) }
+fn Skirt.normals(s: Skirt, points: Vec<f64>) -> Vec<f64> {
+    let sum: Vec<V> = Vec.filled(points.len() / 3, V {})
+    for t in 0..s.index.len() / 3 {
+        let b = corner(points, s.index[t * 3 + 1])
+        let face = corner(points, s.index[t * 3 + 2]).sub(b).cross(corner(points, s.index[t * 3]).sub(b))
+        for k in 0..3u64 {
+            let i = s.index[t * 3 + k]
+            sum[i] = sum[i].add(face)
+        }
+    }
+    let out: Vec<f64> = []
+    for n in sum {
+        let u = n.unit()
+        out.push(u.x)
+        out.push(u.y)
+        out.push(u.z)
+    }
+    out
+}

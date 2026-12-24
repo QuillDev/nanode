@@ -1,0 +1,382 @@
+/// Loads the avatar from its model file and draws it. Needs no recorded poses.
+namespace stage
+
+// Mesh numbers in the model.
+const BODY: u64 = 0
+const SKIRT: u64 = 1
+const HAIR: u64 = 2
+const HEAD: u64 = 3
+const JERSEY: u64 = 4
+const SHOES: u64 = 5
+const TIGHTS: u64 = 6
+const PONYTAIL: u64 = 7
+const TAIL: u64 = 8
+
+/// Words per vertex: position, normal, uv, face shape, four weights, four packed joints.
+const VERTEX: u64 = 16
+
+// What the shader draws.
+const SURFACE: u32 = 0
+const INK: u32 = 1
+const SHADOW: u32 = 2
+const SOLID: u32 = 3
+
+@derive(Copy)
+struct Look {
+    lit: V = V {}, shift: f64 = 0.0
+    shade: V = V {}, toony: f64 = 0.9
+    rim: V = V {}, power: f64 = 1.0
+    ink: V = V {}, ink_light: f64 = 1.0
+    lift: f64 = 0.0, rim_light: f64 = 0.0, shift_scale: f64 = 0.0
+    // Outline width in meters, or a shadow's opacity.
+    width: f64 = 0.0
+    lit_map: u32 = 0, shade_map: u32 = 0, shift_map: u32 = 0, width_map: u32 = 0
+}
+@derive(Copy)
+struct Part { mesh: u64, first: u64, count: u64, base: u64, look: Look }
+@derive(Copy)
+struct Shape { index: u64, at: u64 }
+
+pub struct Avatar {
+    rig: Rig
+    words: Vec<u32>
+    parts: Vec<Part>
+    shapes: Vec<Shape>
+    stool: Vec<Part>
+    floor: Part
+}
+
+fn color(hex: u64) -> V { vec(linear(hex / 65_536), linear(hex / 256 % 256), linear(hex % 256)) }
+fn linear(byte: u64) -> f64 {
+    let c = byte.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+fn bits(x: f64) -> u32 { std.f32.to_bits(x.to_f32()) }
+fn value(words: Vec<u32>, i: u64) -> f64 { std.f32.from_bits(words[i]).to_f64() }
+
+struct Loader { json_end: u64, seen: Vec<(u64, bool)> }
+
+/// Uploads a material's picture the first time it is used. Number 0 is plain white.
+fn Loader.map(mut l: Loader, b: [u8], json: std.json.Cursor, info: Option<std.json.Cursor>, srgb: bool) -> u32 needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+    let .Some(i) = info else { return 0 }
+    let source = json.field("textures")?.index(i.field("index")?.as_u64()?)?.field("source")?.as_u64()?
+    for k in 0..l.seen.len() { if l.seen[k].0 == source && l.seen[k].1 == srgb { return (k + 1).to_u32() } }
+    let view = json.field("bufferViews")?.index(json.field("images")?.index(source)?.field("bufferView")?.as_u64()?)?
+    let at = l.json_end + view.u64_or("byteOffset", 0)?
+    let picture = image.decode(b[at..at + view.field("byteLength")?.as_u64()?], image.Caps.default())?
+    check(Gpu.texture(picture.pixels, picture.w, picture.h, if srgb { 1 } else { 0 }))?
+    l.seen.push((source, srgb))
+    l.seen.len().to_u32()
+}
+
+fn triple(c: std.json.Cursor, key: str) -> V fails { std.json.Bad } {
+    let v = numbers(c, key)?
+    if v.len() < 3 { V {} } else { vec(v[0], v[1], v[2]) }
+}
+
+fn Loader.look(mut l: Loader, b: [u8], json: std.json.Cursor, material: u64) -> Look needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+    let m = json.field("materials")?.index(material)?
+    let base = m.field("pbrMetallicRoughness")?
+    let toon = m.field("extensions")?.field("VRMC_materials_mtoon")?
+    let shift = toon.opt_field("shadingShiftTexture")?
+    Look {
+        lit: if base.opt_field("baseColorFactor")? is .Some(_) { triple(base, "baseColorFactor")? } else { vec(1.0, 1.0, 1.0) },
+        shift: toon.f64_or("shadingShiftFactor", 0.0)?,
+        shade: triple(toon, "shadeColorFactor")?,
+        toony: toon.f64_or("shadingToonyFactor", 0.9)?,
+        rim: triple(toon, "parametricRimColorFactor")?,
+        power: toon.f64_or("parametricRimFresnelPowerFactor", 1.0)?,
+        ink: triple(toon, "outlineColorFactor")?,
+        ink_light: toon.f64_or("outlineLightingMixFactor", 1.0)?,
+        lift: toon.f64_or("parametricRimLiftFactor", 0.0)?,
+        rim_light: toon.f64_or("rimLightingMixFactor", 0.0)?,
+        shift_scale: if shift is .Some(s) { s.f64_or("scale", 1.0)? } else { 0.0 },
+        width: if toon.str_or("outlineWidthMode", "none")? == "none" { 0.0 } else { toon.f64_or("outlineWidthFactor", 0.0)? },
+        lit_map: l.map(b, json, base.opt_field("baseColorTexture")?, true)?,
+        shade_map: l.map(b, json, toon.opt_field("shadeMultiplyTexture")?, true)?,
+        shift_map: l.map(b, json, shift, false)?,
+        width_map: l.map(b, json, toon.opt_field("outlineWidthMultiplyTexture")?, false)?,
+    }
+}
+
+/// Reads the model and puts its meshes and pictures on the card.
+pub fn Avatar.new(b: [u8]) -> Avatar needs { Gpu } fails { std.json.Bad, image.Error, Error } {
+    let rig = Rig.new(b)?
+    let binary = 20 + word(b, 12) + 8
+    let json = std.json.Cursor.new(b[20..binary - 8])
+    let white: Vec<u8> = Vec.filled(4, 255)
+    if Gpu.texture(white, 1, 1, 0) != 0 { fail .Card }
+    let loader = Loader { json_end: binary, seen: [] }
+    let words: Vec<u32> = []
+    let index: Vec<u32> = []
+    let parts: Vec<Part> = []
+    let shapes: Vec<Shape> = []
+    let meshes = json.field("meshes")?
+    let mesh: u64 = 0
+    while meshes.next_elem()? is .Some(m) {
+        let list = m.field("primitives")?
+        let nth: u64 = 0
+        while list.next_elem()? is .Some(p) {
+            let base = words.len() / VERTEX
+            let at = p.field("attributes")?
+            let (position, count) = accessor(json, at.field("POSITION")?.as_u64()?, binary)?
+            let (normal, _) = accessor(json, at.field("NORMAL")?.as_u64()?, binary)?
+            let (joints, _) = accessor(json, at.field("JOINTS_0")?.as_u64()?, binary)?
+            let (weights, _) = accessor(json, at.field("WEIGHTS_0")?.as_u64()?, binary)?
+            let uv: Option<u64> = if at.opt_field("TEXCOORD_0")? is .Some(a) { .Some(accessor(json, a.as_u64()?, binary)?.0) } else { .None }
+            for i in 0..count {
+                for k in 0..3u64 { words.push(word(b, position + i * 12 + k * 4).to_u32()) }
+                for k in 0..3u64 { words.push(word(b, normal + i * 12 + k * 4).to_u32()) }
+                for k in 0..2u64 { words.push(if uv is .Some(u) { word(b, u + i * 8 + k * 4).to_u32() } else { 0 }) }
+                for _ in 0..3u64 { words.push(0) }
+                let v = vec(value(words, words.len() - 11), value(words, words.len() - 10), value(words, words.len() - 9))
+                let j: Vec<u64> = [b[joints + i * 4 + k].to_u64() for k in 0..4u64]
+                let w: Vec<f64> = [float(b, weights + i * 16 + k * 4) for k in 0..4u64]
+                let sum = abs(w[0]) + abs(w[1]) + abs(w[2]) + abs(w[3])
+                for k in 0..4u64 { w[k] = single(w[k] * (1.0 / sum)) }
+                rig.dress(mesh, nth, v, mut j, mut w)
+                for k in 0..4u64 { words.push(bits(w[k])) }
+                words.push((j[0] + j[1] * 256 + j[2] * 65_536 + j[3] * 16_777_216).to_u32())
+            }
+            let first = index.len()
+            let (from, n) = accessor(json, p.field("indices")?.as_u64()?, binary)?
+            for t in 0..n / 3 {
+                let three: Vec<u64> = [b[from + (t * 3 + k) * 2].to_u64() + b[from + (t * 3 + k) * 2 + 1].to_u64() * 256 for k in 0..3u64]
+                // Don't draw the skin inside the opaque tights and shoes.
+                let low = min(min(value(words, (base + three[0]) * VERTEX + 1), value(words, (base + three[1]) * VERTEX + 1)), value(words, (base + three[2]) * VERTEX + 1))
+                if mesh == BODY && nth == 0 && low <= 0.88 { continue }
+                for i in three { index.push(i.to_u32()) }
+            }
+            if mesh == HEAD {
+                let targets = p.field("targets")?
+                for i in FACE { shapes.push(Shape { index: i, at: accessor(json, targets.index(i)?.field("POSITION")?.as_u64()?, binary)?.0 }) }
+            }
+            let look = loader.look(b, json, p.field("material")?.as_u64()?)?
+            parts.push(Part { mesh: mesh, first: first, count: index.len() - first, base: base, look: look })
+            nth += 1
+        }
+        mesh += 1
+    }
+    let stool: Vec<Part> = [
+        disk(mut words, mut index, 0.172, 0.169, 0.037, 0.476, 0xa8b2c3),
+        disk(mut words, mut index, 0.036, 0.037, 0.46, 0.234, 0x60697a),
+        disk(mut words, mut index, 0.139, 0.173, 0.026, 0.013, 0x687585),
+    ]
+    let floor = Part { mesh: NONE, first: index.len(), count: 6, base: words.len() / VERTEX, look: Look {} }
+    for i in 0..4u64 {
+        let x = (i % 2).to_f64()
+        let y = (i / 2).to_f64()
+        plain(mut words, vec(x - 0.5, 0.5 - y, 0.0), vec(0.0, 0.0, 1.0), x, y)
+    }
+    for i in [0u32, 2, 1, 2, 3, 1] { index.push(i) }
+    check(Gpu.mesh(words, index))?
+    // Keep the face shapes' numbers, not the whole file.
+    let kept: Vec<Shape> = []
+    let moves: Vec<u32> = []
+    let head = parts_of(parts, HEAD)
+    let count = parts_of(parts, JERSEY).base - head.base
+    for s in shapes {
+        kept.push(Shape { index: s.index, at: words.len() + moves.len() })
+        for i in 0..count * 3 { moves.push(word(b, s.at + i * 4).to_u32()) }
+    }
+    words.append_copy(moves)
+    Avatar { rig: move rig, words: move words, parts: move parts, shapes: move kept, stool: move stool, floor: floor }
+}
+
+/// The head's shapes that a clip can use.
+const FACE: [u64; 6] = [1, 2, 11, 18, 19, 21]
+
+fn parts_of(parts: Vec<Part>, mesh: u64) -> Part {
+    for p in parts { if p.mesh == mesh { return p } }
+    assert false
+    parts[0]
+}
+
+fn Rig.joint(r: Rig, name: str) -> u64 {
+    for i in 0..r.joints.len() { if r.nodes[r.joints[i]].name == name { return i } }
+    assert false
+    0
+}
+
+/// Holds clothes to the hips or feet, and the tail's fur to its base, so they don't stretch with nearby bones.
+fn Rig.dress(r: Rig, mesh: u64, nth: u64, v: V, mut j: Vec<u64>, mut w: Vec<f64>) {
+    if mesh == TAIL {
+        let away = std.f64.hypot(v.x - 0.005, v.z)
+        if away >= 0.112 { return }
+        let flex = ramp(away, 0.056, 0.112)
+        let base = r.joint("spring_tail_1")
+        let anchor: u64 = 4
+        for k in 0..4u64 { if anchor == 4 && j[k] == base { anchor = k } }
+        if anchor == 4 { return }
+        let removed = 0.0
+        for k in 0..4u64 {
+            if j[k] != base && r.nodes[r.joints[j[k]]].name.starts_with("spring_tail_") {
+                removed += w[k] * (1.0 - flex)
+                w[k] = single(w[k] * flex)
+            }
+        }
+        w[anchor] = single(w[anchor] + removed)
+        return
+    }
+    let shoe = mesh == SHOES
+    let sock = mesh == TIGHTS
+    if !(shoe || sock || mesh == SKIRT || mesh == JERSEY || (mesh == BODY && nth == 0)) { return }
+    let ankle = shoe || (sock && v.y < 0.18)
+    let blend = if shoe || mesh == SKIRT { 1.0 } else if ankle { ramp(v.y, 0.181, 0.107) } else if sock { ramp(v.y, 0.808, 0.922) } else { ramp(v.y, 1.092, 0.994) }
+    if blend == 0.0 { return }
+    let target = r.joint(if !ankle { "hips" } else if v.x > 0.0 { "foot.L" } else { "foot.R" })
+    let at: u64 = 0
+    for k in 0..4u64 {
+        if j[k] == target {
+            at = k
+            break
+        }
+        if w[k] < w[at] { at = k }
+    }
+    for k in 0..4u64 { w[k] = single(w[k] * (1.0 - blend)) }
+    w[at] = single(w[at] + blend)
+    j[at] = target
+}
+
+fn plain(mut words: Vec<u32>, at: V, normal: V, u: f64, v: f64) {
+    for x in [at.x, at.y, at.z, normal.x, normal.y, normal.z, u, v, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { words.push(bits(x)) }
+    words.push(0)
+}
+
+/// One round piece of the stool.
+fn disk(mut words: Vec<u32>, mut index: Vec<u32>, top: f64, bottom: f64, tall: f64, y: f64, tint: u64) -> Part {
+    let base = words.len() / VERTEX
+    let first = index.len()
+    let at = vec(0.0, y, -0.271)
+    for i in 0..65u64 {
+        let a = i.to_f64() / 64.0 * TAU
+        let out = vec(sin(a), 0.0, cos(a))
+        let side = out.add(vec(0.0, (bottom - top) / tall, 0.0)).unit()
+        let high = at.add(out.times(top)).add(vec(0.0, tall / 2.0, 0.0))
+        let low = at.add(out.times(bottom)).sub(vec(0.0, tall / 2.0, 0.0))
+        plain(mut words, high, side, 0.0, 0.0)
+        plain(mut words, low, side, 0.0, 0.0)
+        plain(mut words, high, vec(0.0, 1.0, 0.0), 0.0, 0.0)
+        plain(mut words, low, vec(0.0, -1.0, 0.0), 0.0, 0.0)
+    }
+    plain(mut words, at.add(vec(0.0, tall / 2.0, 0.0)), vec(0.0, 1.0, 0.0), 0.0, 0.0)
+    plain(mut words, at.sub(vec(0.0, tall / 2.0, 0.0)), vec(0.0, -1.0, 0.0), 0.0, 0.0)
+    for i in 0..64u32 {
+        let a = i * 4
+        for k in [a, a + 1, a + 4, a + 1, a + 5, a + 4, a + 2, a + 6, 260, a + 7, a + 3, 261] { index.push(k) }
+    }
+    Part { mesh: NONE, first: first, count: index.len() - first, base: base, look: Look { lit: color(tint) } }
+}
+
+struct Frame { view: Place, projection: Place, draws: Vec<u32> }
+
+fn Frame.add(mut f: Frame, kind: u32, p: Part, at: Place, wisp: bool, lip: bool, fine: u32, back: u32, bones: u32) {
+    let l = p.look
+    push_place(mut f.draws, f.view.mul(at))
+    push_place(mut f.draws, f.projection)
+    push_v(mut f.draws, l.lit, l.shift)
+    push_v(mut f.draws, l.shade, l.toony)
+    push_v(mut f.draws, l.rim, l.power)
+    push_v(mut f.draws, l.ink, l.ink_light)
+    push_v(mut f.draws, vec(l.lift, l.rim_light, l.shift_scale), l.width)
+    for x in [kind, if wisp { 1 } else { 0 }, if lip { 1 } else { 0 }, fine, back, bones, 0, 0] { f.draws.push(x) }
+    for x in [p.first.to_u32(), p.count.to_u32(), p.base.to_u32(), 0, l.lit_map, l.shade_map, l.shift_map, if kind == INK { l.width_map } else { 0 }] { f.draws.push(x) }
+}
+
+/// Which way the camera stands for each clip, in degrees around her.
+fn Clip.angle(c: Clip) -> f64 {
+    match c {
+        .Twirl => 7.0,
+        .Wave => -7.0,
+        .Hop => -20.0,
+        .Peace => -5.0,
+        .Playful | .Walk => -30.0,
+        .Turn => 20.0,
+        .Bend => 53.0,
+        .Sit => 55.0,
+    }
+}
+
+/// Draws one moment of a clip. `t` runs from 0 to 1.
+pub fn Avatar.show(mut a: Avatar, clip: Clip, t: f64) needs { Gpu } fails { Error } {
+    let pose = a.rig.pose(clip, t)
+    let hop = clip == .Hop
+    let sit = clip == .Sit
+    let angle = clip.angle() * PI / 180.0
+    let target = vec(pick(clip == .Twirl, 0.044, 0.0), pick(hop, 0.917, 0.847), pick(sit, -0.065, 0.04))
+    let eye = vec(target.x + 4.0 * sin(angle), 1.21, target.z + 4.0 * cos(angle))
+    let z = eye.sub(target).unit()
+    let x = vec(0.0, 1.0, 0.0).cross(z).unit()
+    let y = z.cross(x)
+    let zoom = 2.0 / pick(hop, 1.99, 1.845)
+    let f = Frame {
+        view: Place { x: vec(x.x, y.x, z.x), y: vec(x.y, y.y, z.y), z: vec(x.z, y.z, z.z), at: vec(-x.dot(eye), -y.dot(eye), -z.dot(eye)) },
+        projection: Place { x: vec(zoom, 0.0, 0.0), y: vec(0.0, zoom, 0.0), z: vec(0.0, 0.0, -2.0 / 15.9), at: vec(0.0, 0.0, -16.1 / 15.9) },
+        draws: [],
+    }
+
+    for p in a.parts { if p.mesh == SHOES { f.add(SURFACE, p, Place {}, false, false, 0, 0, 0) } }
+    for p in a.parts { if p.mesh == SHOES && p.look.width > 0.0 { f.add(INK, p, Place {}, false, false, 0, 0, 0) } }
+    for group in [[TIGHTS, TIGHTS], [SKIRT, SKIRT], [BODY, BODY], [TAIL, TAIL], [HAIR, PONYTAIL], [HEAD, HEAD], [JERSEY, JERSEY]] {
+        let hair = group[0] == HAIR
+        let head = group[0] == HEAD
+        for p in a.parts { if p.mesh == group[0] || p.mesh == group[1] { f.add(SURFACE, p, Place {}, hair, false, 0, 0, 0) } }
+        for p in a.parts {
+            if (p.mesh == group[0] || p.mesh == group[1]) && p.look.width > 0.0 { f.add(INK, p, Place {}, p.mesh == HAIR, head, 0, if head { 1 } else if hair { 2 } else { 0 }, 0) }
+        }
+    }
+    // A second, finer stroke where hair and ears overlap.
+    for mesh in [HEAD, HAIR, PONYTAIL] {
+        let p = parts_of(a.parts, mesh)
+        let head = mesh == HEAD
+        p.look.width = pick(head, 0.00186, 0.00225)
+        f.add(INK, p, Place {}, mesh == HAIR, false, if head { 1 } else { 2 }, if head { 3 } else { 4 }, 0)
+    }
+    let still = pose.bones.len().to_u32()
+    if sit { for p in a.stool { f.add(SOLID, p, Place {}, false, false, 0, 0, still) } }
+    // Soft contact on the floor follows each planted foot, not the hips.
+    for foot in [pose.left, pose.right] {
+        let p = a.floor
+        p.look.width = 0.24 * std.f64.exp(-24.0 * max(0.0, foot.at.y - 0.1126))
+        let at = vec(foot.at.x + 0.045 * sin(foot.yaw), 0.0, foot.at.z + 0.045 * cos(foot.yaw))
+        f.add(SHADOW, p, place(at, about_y(foot.yaw).mul(about_x(-PI / 2.0)), vec(0.26, 0.48, 1.0)), false, false, 0, 0, still)
+    }
+    if sit {
+        let p = a.floor
+        p.look.width = 0.21
+        f.add(SHADOW, p, place(vec(0.0, 0.0, -0.271), about_x(-PI / 2.0), vec(0.63, 0.63, 1.0)), false, false, 0, 0, still)
+    }
+
+    let light: Vec<u32> = []
+    push_v(mut light, f.view.turn(vec(sin(angle - 0.72), 1.24, cos(angle - 0.72)).unit()), 0.0)
+    push_v(mut light, vec(2.99, 2.99, 2.99), 0.0)
+    push_v(mut light, f.view.turn(vec(0.0, 1.0, 0.0)), 0.0)
+    push_v(mut light, color(0xfff9ee).times(0.29), 0.0)
+    push_v(mut light, color(0xadbed4).times(0.29), 0.0)
+    push_v(mut light, vec(229.0, 232.0, 238.0).times(1.0 / 255.0), 1.0)
+    let bones: Vec<u32> = []
+    for m in pose.bones { push_place(mut bones, m) }
+    push_place(mut bones, Place {})
+
+    let skirt = parts_of(a.parts, SKIRT).base * VERTEX
+    let count = pose.skirt.len() / 3
+    for i in 0..count {
+        for k in 0..3u64 {
+            a.words[skirt + i * VERTEX + k] = bits(pose.skirt[i * 3 + k])
+            a.words[skirt + i * VERTEX + 3 + k] = bits(pose.normals[i * 3 + k])
+        }
+    }
+    check(Gpu.move_points(skirt, a.words.view_of()[skirt..skirt + count * VERTEX]))?
+    let head = parts_of(a.parts, HEAD).base * VERTEX
+    let end = parts_of(a.parts, JERSEY).base * VERTEX
+    let live: Vec<Shape> = [s for s in a.shapes if pose.face[s.index] != 0.0]
+    for i in 0..(end - head) / VERTEX {
+        for k in 0..3u64 {
+            let sum = 0.0
+            for s in live { sum += pose.face[s.index] * value(a.words, s.at + i * 3 + k) }
+            a.words[head + i * VERTEX + 8 + k] = bits(sum)
+        }
+    }
+    check(Gpu.move_points(head, a.words.view_of()[head..end]))?
+    check(Gpu.draw(light, bones, f.draws))?
+}

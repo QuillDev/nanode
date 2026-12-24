@@ -4,10 +4,12 @@ namespace stage
 pub shareable extern service Gpu {
     /// Opens the fastest graphics card with a square target. Returns the length of its name, or -1.
     pub fn open(side: u32, mut name: [u8]) -> i64 = "stage_open";
-    pub fn mesh(vertices: [u8], indices: [u8]) -> i32 = "stage_mesh";
+    pub fn mesh(vertices: [u32], indices: [u32]) -> i32 = "stage_mesh";
+    /// Replaces part of the vertices, starting at word `from`.
+    pub fn move_points(from: u64, words: [u32]) -> i32 = "stage_move";
     /// Returns the texture's number, or -1.
     pub fn texture(rgba: [u8], w: u32, h: u32, srgb: i32) -> i32 = "stage_texture";
-    pub fn draw(light: [u8], bones: [u8], draws: [u8]) -> i32 = "stage_draw";
+    pub fn draw(light: [u32], bones: [u32], draws: [u32]) -> i32 = "stage_draw";
     pub fn read(mut into: [u8]) -> i32 = "stage_read";
 }
 
@@ -20,50 +22,24 @@ fn word(b: [u8], at: u64) -> u64 {
     b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65_536 + b[at + 3].to_u64() * 16_777_216
 }
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError, image.Error, Error } {
-    provide { Gpu } { render()? }
+/// `stage MODEL CLIP FRAME OUT.png`
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
+    provide { Gpu } { still()? }
 }
 
-/// Draws one packed test frame, and times redrawing it.
-fn render() needs { std.sys.Host, Gpu } fails { std.sys.IoError, image.Error, Error } {
+fn still() needs { std.sys.Host, Gpu } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
     let args = std.os.args()
-    if args.len() != 3 { fail .Frame }
-    let model = std.sys.Fs.read(args[0])?
-    let frame = std.sys.Fs.read(args[1])?
+    if args.len() != 4 { fail .Frame }
+    let .Some(clip) = Clip.named(args[1]) else { fail .Frame }
     let side: u32 = 1000
     let name: Vec<u8> = Vec.filled(128, 0)
     let n = Gpu.open(side, mut name)
     if n < 0 { fail .Card }
     std.sys.Stdio.write_out("${std.text.from_utf8_lossy(name.view_of()[0..n.to_u64()])}\n")?
-
-    let f = frame.view_of()
-    if word(f, 0) != 0x464b_414e { fail .Frame }
-    let light: u64 = 32
-    let table = light + 96
-    let textures = word(f, 20)
-    let vertices = table + textures * 16
-    let indices = vertices + word(f, 4)
-    let bones = indices + word(f, 8)
-    let draws = bones + word(f, 12)
-    let end = draws + word(f, 16) * word(f, 24)
-    let white: Vec<u8> = Vec.filled(4, 255)
-    if Gpu.texture(white, 1, 1, 0) != 0 { fail .Card }
-    for i in 0..textures {
-        let at = table + i * 16
-        let start = word(f, at)
-        let picture = image.decode(model.view_of()[start..start + word(f, at + 4)], image.Caps.default())?
-        check(Gpu.texture(picture.pixels, picture.w, picture.h, if word(f, at + 8) == 1 { 1 } else { 0 }))?
-    }
-    check(Gpu.mesh(f[vertices..indices], f[indices..bones]))?
-
+    let model = std.sys.Fs.read(args[0])?
+    let avatar = Avatar.new(model.view_of())?
+    avatar.show(clip, std.num.parse_u64(args[2])?.to_f64() / clip.frames().to_f64())?
     let pixels: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4, 0)
-    let times: Vec<u64> = []
-    for _ in 0..30 {
-        let from = std.sys.Clock.now()
-        check(Gpu.draw(f[light..table], f[bones..draws], f[draws..end]))?
-        check(Gpu.read(mut pixels))?
-        times.push((std.sys.Clock.now() - from) / 1000)
-    }
-    std.sys.Stdio.write_out("first ${times[0]} us, last ${times[29]} us\n")?
-    std.sys.Fs.write(args[2], image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
+    check(Gpu.read(mut pixels))?
+    std.sys.Fs.write(args[3], image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
 }
