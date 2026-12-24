@@ -1,0 +1,98 @@
+namespace server
+
+const HOST: str = "render.example.org"
+const ORIGIN: str = "https://render.example.org"
+const KEY: [u8; 32] = [7; 32]
+const ID: [u8; 16] = [9; 16]
+
+fn client(kind: str, challenge: str, origin: str) -> Vec<u8> {
+    std.bytes.of_str("{\"type\":\"$kind\",\"challenge\":\"$challenge\",\"origin\":\"$origin\",\"crossOrigin\":false}")
+}
+fn auth_data(flags: u8, count: u8) -> Vec<u8> {
+    let out: Vec<u8> = std.crypto.sha256(std.bytes.of_str(HOST)).to_vec()
+    out.push_bytes([flags, 0, 0, 0, count])
+    out
+}
+/// What a browser sends for a new passkey held by `KEY`.
+fn attestation() -> Vec<u8> {
+    let point: [u8; 65] = [0; 65]
+    tls.p256_public_into(KEY, mut point)
+    let data = auth_data(0x45, 0)
+    data.push_bytes([0u8; 16])
+    data.push_bytes([0, 16])
+    data.push_bytes(ID)
+    data.push_bytes([0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 0x20])
+    data.push_bytes(point[1..33])
+    data.push_bytes([0x22, 0x58, 0x20])
+    data.push_bytes(point[33..65])
+    let out: Vec<u8> = [0xa3, 0x63]
+    out.push_bytes(b"fmt")
+    out.push(0x64)
+    out.push_bytes(b"none")
+    out.push(0x67)
+    out.push_bytes(b"attStmt")
+    out.push_bytes([0xa0, 0x68])
+    out.push_bytes(b"authData")
+    out.push_bytes([0x58, data.len().to_u8()])
+    out.push_bytes(data)
+    out
+}
+fn assertion(challenge: str, origin: str, count: u8) -> Assertion {
+    let c = client("webauthn.get", challenge, origin)
+    let data = auth_data(0x05, count)
+    let signed = data.clone()
+    signed.push_bytes(std.crypto.sha256(c))
+    Assertion { client_data: c, auth_data: data, signature: tls.ecdsa_p256_sign(KEY, std.crypto.sha256(signed)) }
+}
+/// The new session, or "" when it was refused.
+fn try_login(mut c: Ceremonies, id: str, given: Assertion, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    try { login(mut c, id, ID, given, ORIGIN, HOST, now)? } catch { Refused { .. } => "", _ => ? }
+}
+fn can_register(mut c: Ceremonies, link: str, now: i64) -> bool needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    try { let _ = begin_register(mut c, link, now)?; true } catch { Refused { .. } => false, _ => ? }
+}
+
+test "a setup link makes one passkey, and only that passkey signs in" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let c = Ceremonies { list: [] }
+        assert !can_register(mut c, "made-up", 10)?
+        let link = setup_link(10)?
+        assert !can_register(mut c, link, 10 + LINK_TIME)?
+        let s = begin_register(mut c, link, 11)?
+        let session = register(mut c, s.id, client("webauthn.create", s.challenge, ORIGIN), attestation(), ORIGIN, HOST, 12)?
+        assert signed_in(session, 13)? && !signed_in("made-up", 13)?
+        assert !signed_in(session, 12 + SESSION_TIME)?
+        assert !can_register(mut c, link, 13)?
+
+        let s = begin_login(mut c, 20)?
+        let back = try_login(mut c, s.id, assertion(s.challenge, ORIGIN, 5), 21)?
+        assert signed_in(back, 22)?
+        // The same answer can't be used twice.
+        assert try_login(mut c, s.id, assertion(s.challenge, ORIGIN, 6), 22)? == ""
+        sign_out(back)?
+        assert !signed_in(back, 23)?
+    }
+}
+
+test "a forged, foreign, late or replayed sign-in is refused" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let c = Ceremonies { list: [] }
+        let link = setup_link(10)?
+        let s = begin_register(mut c, link, 11)?
+        let _ = register(mut c, s.id, client("webauthn.create", s.challenge, ORIGIN), attestation(), ORIGIN, HOST, 12)?
+        let s = begin_login(mut c, 20)?
+        let forged = assertion(s.challenge, ORIGIN, 5)
+        forged.auth_data[36] = 6
+        assert try_login(mut c, s.id, forged, 21)? == ""
+        let s = begin_login(mut c, 20)?
+        assert try_login(mut c, s.id, assertion(s.challenge, "https://evil.example.org", 5), 21)? == ""
+        let s = begin_login(mut c, 20)?
+        assert try_login(mut c, s.id, assertion(s.challenge, ORIGIN, 5), 20 + CEREMONY_TIME)? == ""
+        let s = begin_login(mut c, 20)?
+        assert try_login(mut c, s.id, assertion(s.challenge, ORIGIN, 5), 21)? != ""
+        let s = begin_login(mut c, 30)?
+        assert try_login(mut c, s.id, assertion(s.challenge, ORIGIN, 5), 31)? == ""
+    }
+}
