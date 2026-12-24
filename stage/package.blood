@@ -1,0 +1,14 @@
+/// Draws the avatar on the graphics card. No browser.
+Package {
+    name: "stage"
+    version: "0.1.0"
+    entry: "stage.main"
+    toolchain: "0.0.22"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["stage_*"]
+        linux: Link { c_sources: ["gpu.c"], include_dirs: ["."], c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-I/usr/local/include"], libs: ["wgpu_native"], ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] }
+        // Links wgpu-native statically, so the program is one file.
+        windows: Link { c_sources: ["gpu.c"], include_dirs: ["."], c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra"], libs: ["wgpu_native", "advapi32", "bcrypt", "d3dcompiler", "dxgi", "gdi32", "kernel32", "ntdll", "ole32", "oleaut32", "opengl32", "propsys", "runtimeobject", "user32", "userenv", "ws2_32"] }
+    }
+}
