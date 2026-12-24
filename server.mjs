@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { origin } from "./origin.mjs";
 import { approved, hello, waiting, work } from "./queue.mjs";
+import { handleSite } from "./site.mjs";
 
 const site = origin();
 const host = new URL(site).host;
@@ -36,9 +37,10 @@ async function next(token, res) {
 async function handle(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (!req.url.startsWith(prefix)) return handleSite(req, res);
   const reject = (code) => send(res, { code });
   const h = req.headers;
-  const action = req.url.startsWith(prefix) ? req.url.slice(prefix.length) : "";
+  const action = req.url.slice(prefix.length);
   const getModel = req.method === "GET" && action === model;
   if (!getModel && (req.method !== "POST" || !posts.has(action))) return reject(404);
   if (h.host !== host || h["x-render-client"] !== "1" || h["sec-fetch-site"] !== "same-origin")

@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import test from "node:test";
 
 // Run the real CLI and HTTP handler against a throwaway queue, never a configured service.
-test("only the approved profile can fetch the model and claim work, and revoke returns the job", async (t) => {
+test("only the owner can pair, only the approved profile can fetch the model and claim work, and revoke returns the job", async (t) => {
   const cwd = process.cwd();
   const tmp = mkdtempSync(join(tmpdir(), "nanode-"));
   const host = "render.example.org";
@@ -55,6 +55,15 @@ test("only the approved profile can fetch the model and claim work, and revoke r
   const id = Number(cli("add", "twirl"));
   assert.equal((await call("next", one.cookie)).status, 403);
   assert.equal((await call("model.vrm", one.cookie, "GET")).status, 403);
+  const visitor = { "Content-Type": "application/json", origin, host };
+  const pair = request({ hostname: "127.0.0.1", port, method: "POST", path: "/api/pair", headers: visitor });
+  const claim = JSON.stringify({ id: one.body.id });
+  pair.setHeader("Content-Length", Buffer.byteLength(claim));
+  pair.end(claim);
+  const [refused] = await once(pair, "response");
+  refused.resume();
+  assert.equal(refused.statusCode, 401);
+  assert.equal((await call("next", one.cookie)).status, 403);
   cli("approve", one.body.id);
   assert.throws(() => cli("approve", two.body.id));
   assert.equal((await call("next", two.cookie)).status, 403);

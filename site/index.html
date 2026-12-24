@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>nanode</title>
+  <link rel="icon" href="/icon.png" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      font:
+        500 14px/1.4 "Segoe UI",
+        system-ui,
+        sans-serif;
+      color: #fcfcfd;
+      background: #101013;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 640px;
+      padding: 28px 20px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    header,
+    #pc,
+    li button {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header {
+      margin-bottom: 28px;
+    }
+    header img {
+      width: 32px;
+      height: 32px;
+    }
+    h1 {
+      flex: 1;
+      margin: 0;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      margin: 32px 0 8px;
+      font-size: 14px;
+    }
+    #pc div {
+      flex: 1;
+      min-width: 0;
+    }
+    small {
+      display: block;
+      font-size: 13px;
+      color: #acacb6;
+    }
+    form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    label {
+      flex-basis: 100%;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+      font: inherit;
+      font-size: 16px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: inherit;
+      background: #18181c;
+      border: 1px solid #46464e;
+      border-radius: 9px;
+      padding: 8px 12px;
+    }
+    button {
+      font: inherit;
+      font-weight: 600;
+      color: inherit;
+      border: 1px solid #46464e;
+      background: #232328;
+      border-radius: 9px;
+      padding: 8px 16px;
+      cursor: pointer;
+    }
+    button:hover:enabled {
+      background: #35353c;
+    }
+    :focus-visible {
+      outline: 2px solid #ff98c6;
+      outline-offset: 2px;
+    }
+    .main {
+      background: #f99dc8;
+      color: #21151a;
+      border-color: transparent;
+    }
+    .main:hover:enabled {
+      background: #ffb4d5;
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    li + li {
+      border-top: 1px solid #ffffff14;
+    }
+    li button {
+      width: 100%;
+      padding: 12px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: none;
+      text-align: left;
+    }
+    li button:disabled {
+      cursor: default;
+    }
+    li b {
+      flex: 1;
+      font-weight: 600;
+    }
+    li span {
+      color: #acacb6;
+    }
+    li .running {
+      color: #f99dc8;
+    }
+    li .failed {
+      color: #ff8a8a;
+    }
+    #error {
+      color: #ff8a8a;
+    }
+    dialog {
+      padding: 0;
+      border: 0;
+      border-radius: 12px;
+      background: #e5e8ee;
+      overflow: hidden;
+    }
+    dialog::backdrop {
+      background: #000000b3;
+    }
+    dialog img,
+    dialog video {
+      display: block;
+      width: min(90vw, 85vh);
+      aspect-ratio: 1;
+    }
+  </style>
+  <header>
+    <img src="/icon.png" alt="" />
+    <h1>nanode</h1>
+    <button id="logout" hidden>Sign out</button>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <button id="login" class="main" hidden>Sign in with passkey</button>
+  <button id="setup" class="main" hidden>Create passkey</button>
+  <main hidden>
+    <div id="pc">
+      <div><span id="gpu"></span><small id="state"></small></div>
+      <button id="unpair">Unpair</button>
+    </div>
+    <form id="pair">
+      <label for="id">Device ID shown in the nanode app</label>
+      <input
+        id="id"
+        placeholder="XXXX-XXXX-XXXX"
+        maxlength="14"
+        autocomplete="off"
+        spellcheck="false"
+        required
+      />
+      <button class="main">Pair</button>
+    </form>
+    <h2>Queue</h2>
+    <p id="empty">No renders yet</p>
+    <ul></ul>
+  </main>
+  <dialog></dialog>
+  <script src="/site.js" type="module"></script>
+</html>
