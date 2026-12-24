@@ -4,3 +4,4 @@
 *.vrm
 .env*
 /.blood/
+/nanode/icon/*.lib

@@ -1,0 +1,157 @@
+/// The window: what she is drawing, how the queue stands, and Pause.
+namespace nanode
+
+const WIDTH: f32 = 394.0
+const HEIGHT: f32 = 476.0
+
+@derive(Copy, Eq)
+pub enum Msg { Pause }
+
+struct Screen { title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, picture: ui.ImageId, face: ui.ImageId, pressed: bool }
+
+fn ink(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, rgb: u32, face: u8) {
+    let st = v.style(ui.Style { color: ink(rgb), font: ui.Font.sized(size, face) })
+    v.text(key, text, st)
+}
+
+fn draw(s: Screen, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: ink(0xe5e8ee) })
+    v.col("page", ui.Box { style: page, h: .Fill, align: .Center }) { mut v =>
+        v.col("middle", ui.Box { h: .Fixed(WIDTH), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            if s.code == "" && !s.picture.is_none() { v.image("render", ui.Size { w: WIDTH, h: WIDTH }, s.picture) } else {
+                v.image("face", ui.Size { w: 128.0, h: 128.0 }, s.face)
+                v.spacer("gap", .Fill, .Fixed(10.0))
+                words(mut v, "title", s.title, 22.0, 0x18181b, ui.FACE_SEMIBOLD)
+                if s.line != "" { words(mut v, "line", s.line, 14.0, 0x52525b, ui.FACE_REGULAR) }
+                if s.code != "" { words(mut v, "code", s.code, 24.0, 0x18181b, ui.FACE_MONO) }
+            }
+        }
+        let pill = v.style(ui.Style { bg: ink(0x18181b), radius: 30.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } })
+        v.row("foot", ui.Box { style: pill, w: .Fixed(WIDTH - 28.0), h: .Fixed(60.0), gap: 12.0, align: .Center }) { mut v =>
+            let stopped = s.manual || s.full
+            let dot = v.style(ui.Style { radius: 4.5, bg: ink(if stopped { 0xfbbf24 } else if s.busy { 0xf472b6 } else if s.ready { 0x4ade80 } else { 0x71717a }) })
+            v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot })
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                words(mut v, "state", if s.manual { "Paused" } else if s.full { "Paused for full screen" } else { s.title }, 14.0, 0xfafafa, ui.FACE_SEMIBOLD)
+                let under = if s.manual { "" } else if s.full { "Resumes by itself" } else { s.line }
+                if under != "" { words(mut v, "under", under, 12.0, 0xa1a1aa, ui.FACE_REGULAR) }
+            }
+            let label = if s.manual { "Resume" } else { "Pause" }
+            let look = v.style(ui.Style { bg: ink(if s.manual { 0xdb2777 } else { 0x3f3f46 }), hover_bg: ink(if s.manual { 0xbe185d } else { 0x52525b }), color: ink(0xfafafa), radius: 20.0, pad: ui.Insets.xy(18.0, 11.0), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+            v.button_box("pause", label, .Hug, .Fixed(40.0), look, .Pause)
+        }
+    }
+}
+
+fn on(mut s: Screen, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.manual = !s.manual
+    s.pressed = true
+    move cmds
+}
+
+/// The picture shown before the first render. It sits inside the Windows program.
+fn face(folder: str) -> Vec<u8> needs { stage.Native, std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return std.sys.Fs.read(std.path.join(folder, "icon.png")) ?? [] }
+    let found = win(c"kernel32.dll", c"FindResourceW", program(), 2, 10)
+    if found == 0 { return [] }
+    let n = win(c"kernel32.dll", c"SizeofResource", program(), found) % 4_294_967_296
+    let at = win(c"kernel32.dll", c"LockResource", win(c"kernel32.dll", c"LoadResource", program(), found))
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if at != 0 { let _ = stage.Native.get_bytes(mut out, at, n) }
+    out
+}
+
+/// Rounds a square picture's corners, which Blood's window can't do for images.
+fn round(mut art: image.Image) {
+    let side = art.w.to_f64()
+    let r = side * 0.22
+    for y in 0..art.h.to_u64() {
+        for x in 0..art.w.to_u64() {
+            let cx = x.to_f64() + 0.5
+            let cy = y.to_f64() + 0.5
+            let dx = if cx < r { r - cx } else if cx > side - r { cx - side + r } else { 0.0 }
+            let dy = if cy < r { r - cy } else if cy > side - r { cy - side + r } else { 0.0 }
+            let past = std.f64.sqrt(dx * dx + dy * dy) - r + 0.5
+            if past > 0.0 { art.pixels[(y * art.w.to_u64() + x) * 4 + 3] = if past >= 1.0 { 0 } else { ((1.0 - past) * 255.0).to_u8() } }
+        }
+    }
+}
+
+/// The window's own handle in Windows, or 0.
+fn handle(mut z: stage.Zone) -> u64 needs { stage.Native } {
+    if !(std.os.target() is .Windows) { return 0 }
+    z.clear()
+    let class = z.text("BloodUiWindowClass")
+    let _ = z.align(8)
+    win(c"user32.dll", c"FindWindowW", class, z.text("nanode"))
+}
+
+/// Shows the window until the app quits. False when it couldn't open.
+fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool needs { stage.Native, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let sh = ui.Window.open(WIDTH, HEIGHT, "nanode", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return false }
+    defer sh.close()
+    let z = stage.Zone.new(1024) ?? return false
+    let window = handle(mut z)
+    if window != 0 {
+        let _ = win(c"user32.dll", c"SendMessageW", window, 0x80, 0, icon(49))
+        let _ = win(c"user32.dll", c"SendMessageW", window, 0x80, 1, icon(11))
+        // Blends the title bar into the page on Windows 11.
+        z.clear()
+        let _ = win(c"dwmapi.dll", c"DwmSetWindowAttribute", window, 35, z.many([0xeee8e5]), 4)
+    }
+    let s = Screen { title: "", line: "", code: "", busy: false, ready: false, manual: false, full: false, picture: ui.ImageId.none(), face: ui.ImageId.none(), pressed: false }
+    let art: Option<image.Image> = try image.decode(face(folder), image.Caps {})
+    if art is .Some(art) {
+        round(mut art)
+        s.face = sh.replace_image(s.face, art.pixels.view_of(), art.w.to_u64(), art.h.to_u64())
+    }
+    let w = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText { advance: 8.0 }
+    let hidden = false
+    loop {
+        if s.pressed {
+            s.pressed = false
+            let paused = s.manual
+            board.with_mutex { mut b => b.manual = paused }
+            std.sys.Fs.write_atomic(std.path.join(folder, "paused"), std.bytes.of_str(if paused { "yes" } else { "no" })) ?? ()
+        }
+        let pixels: Vec<u8> = []
+        let (quit, raise, tray) = board.with_mutex { mut b =>
+            s.title = b.title.clone()
+            s.line = b.line.clone()
+            s.code = b.code.clone()
+            s.busy = b.busy
+            s.ready = b.paired
+            s.manual = b.manual
+            s.full = b.full
+            if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
+            let raised = b.raise
+            b.raise = false
+            (b.quit, raised, b.tray)
+        }
+        if quit { return true }
+        if pixels.len() > 0 { s.picture = sh.replace_image(s.picture, pixels.view_of(), SIDE, SIDE) }
+        if raise {
+            hidden = false
+            sh.set_visible(true)
+            if window != 0 {
+                let _ = win(c"user32.dll", c"ShowWindow", window, 9)
+                let _ = win(c"user32.dll", c"SetForegroundWindow", window)
+            }
+        }
+        if !hidden {
+            w.invalidate()
+            let kind = w.step_host_with(s, mut sh, draw)
+            if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, true) }
+        }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
+        if !sh.poll_inputs_with(if hidden { 200 } else if s.busy { 15 } else { 60 }, mut into, mut w, mut s, text, draw, on) {
+            // Keep working in the tray. Without an icon to come back from, minimize instead.
+            if window == 0 { return true }
+            if tray { hidden = true; sh.set_visible(false) } else { let _ = win(c"user32.dll", c"ShowWindow", window, 6) }
+        }
+    }
+}

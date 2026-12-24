@@ -9,7 +9,7 @@ const LEASE: u64 = 80
 
 /// What the worker and the window tell each other.
 pub struct Board {
-    pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
+    pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
     pub title: str = "Connecting…", pub line: str = "", pub code: str = "",
     pub busy: bool = false, pub paired: bool = false, pub picture: Vec<u8> = [], pub fresh: bool = false,
 }
@@ -22,7 +22,7 @@ struct Hello { paired: bool, id: Option<str> }
 struct Job { id: i64, clip: str, frame: Option<i64>, lease: str }
 
 struct Artist { card: stage.Card, avatar: stage.Avatar }
-struct Worker { origin: str, folder: str, secret: str, beat: u64, renewed: u64 }
+struct Worker { origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
 
 fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
 fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
@@ -80,10 +80,10 @@ fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, le
 }
 
 fn Worker.load(mut w: Worker) -> Artist needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
-    let model = w.ask(.Get, "model.vrm")?
+    if w.model.len() == 0 { w.model = w.ask(.Get, "model.vrm")? }
     try {
         let card = stage.Card.open(SIDE.to_u32())?
-        let avatar = stage.Avatar.new(mut card, model.view_of())?
+        let avatar = stage.Avatar.new(mut card, w.model.view_of())?
         Artist { card: move card, avatar: move avatar }
     } catch { _ => fail Trouble.Drawing }
 }
@@ -139,7 +139,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
 
 /// Runs until the window asks it to quit.
 pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
-    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: saved_secret(folder), beat: 0, renewed: 0 }
+    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: saved_secret(folder), model: [], beat: 0, renewed: 0 }
     // Empty until the model has loaded.
     let artists: Vec<Artist> = []
     let paired = false
@@ -168,7 +168,8 @@ pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Boar
             Trouble.Refused { code: 409 } => {}
             Trouble.Refused { code: 403 } => { paired = false; board.with_mutex { mut b => b.paired = false } }
             Trouble.Refused { code: 429 } => { say(board, "Queue busy", "Trying again soon"); wait(board, 30) }
-            Trouble.Drawing => { say(board, "Couldn't render", "Waiting for another job"); wait(board, 5) }
+            // The graphics card may have been reset, so start over with it.
+            Trouble.Drawing => { artists.clear(); say(board, "Couldn't render", "Trying again soon"); wait(board, 30) }
             _ => { say(board, "Offline", "Reconnecting…"); wait(board, 5) }
         }
     }

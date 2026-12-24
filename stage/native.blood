@@ -14,13 +14,19 @@ pub shareable extern service Native {
     fn get_words(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
     fn get_longs(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
     @indirect fn find(f: u64, owner: u64, name: std.ffi.CStr) -> u64;
-    @indirect fn invoke(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64) -> i32;
+    @indirect fn reach(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64, m: u64) -> u64;
+    @indirect fn invoke(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64, m: u64) -> i32;
 }
 
-/// Calls a Vulkan function. On 64-bit Windows and Linux every integer and pointer argument takes one 64-bit
+/// Calls a C function. On 64-bit Windows and Linux every integer and pointer argument takes one 64-bit
 /// slot and the caller cleans up, so spare arguments are ignored and one signature fits them all.
-fn call(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0) -> i32 needs { Native } {
-    Native.invoke(f, a, b, c, d, e, g, h, i, j, k)
+fn call(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> i32 needs { Native } {
+    Native.invoke(f, a, b, c, d, e, g, h, i, j, k, l, m)
+}
+
+/// The same, for a function that returns a pointer, a handle or another 64-bit value.
+fn ask(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> u64 needs { Native } {
+    Native.reach(f, a, b, c, d, e, g, h, i, j, k, l, m)
 }
 
 /// Finds Vulkan's first function, or 0 when this computer has no Vulkan.
@@ -79,6 +85,15 @@ fn Zone.f32(mut z: Zone, v: f64) needs { Native } { z.u32(bits(v)) }
 fn Zone.many(mut z: Zone, list: [u32]) -> u64 needs { Native } {
     let at = z.align(8)
     for v in list { z.u32(v) }
+    at
+}
+/// UTF-16 text with its ending zero, as Windows takes it.
+fn Zone.text(mut z: Zone, s: str) -> u64 needs { Native } {
+    let units = std.utf16.utf8_to_utf16(s)
+    units.push(0)
+    if units.len() % 2 == 1 { units.push(0) }
+    let at = z.align(8)
+    for i in 0..units.len() / 2 { z.u32(units[i * 2].to_u32() + units[i * 2 + 1].to_u32() * 65_536) }
     at
 }
 /// Several addresses or handles in a row.
