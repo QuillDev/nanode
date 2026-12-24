@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' blob:; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+  />
+  <title>nanode</title>
+  <link rel="icon" href="data:," />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      font:
+        500 14px/1.35 "Segoe UI",
+        system-ui,
+        sans-serif;
+      color: #fcfcfd;
+      background: #101013;
+    }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      place-items: center;
+      position: relative;
+    }
+    main:has(canvas:not([hidden])) {
+      background: #e5e8ee;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      position: absolute;
+      inset: 0;
+    }
+    section {
+      display: grid;
+      justify-items: center;
+      text-align: center;
+      gap: 12px;
+      padding: 20px;
+    }
+    section[hidden] {
+      display: none;
+    }
+    strong {
+      font-size: 23px;
+      font-weight: 650;
+      letter-spacing: -0.04em;
+      white-space: pre-line;
+    }
+    span {
+      white-space: pre-line;
+      color: #babac2;
+      line-height: 1.6;
+    }
+    #id {
+      font:
+        600 22px/1.3 ui-monospace,
+        monospace;
+      color: #f99dc8;
+      user-select: text;
+      letter-spacing: 1px;
+    }
+    #id:empty {
+      display: none;
+    }
+    footer {
+      padding: 17px 20px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 82px;
+      border-top: 1px solid #ffffff14;
+    }
+    footer div {
+      flex: 1;
+      min-width: 0;
+    }
+    #status {
+      font-size: 16px;
+      line-height: 1.45;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    #detail {
+      font-size: 13px;
+      color: #acacb6;
+      margin-top: 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    button {
+      font: inherit;
+      font-weight: 600;
+      color: #fff;
+      border: 1px solid #46464e;
+      background: #232328;
+      border-radius: 9px;
+      padding: 8px 16px;
+      cursor: pointer;
+      min-width: 88px;
+    }
+    button:hover {
+      background: #35353c;
+    }
+    button:focus-visible {
+      outline: 2px solid #ff98c6;
+      outline-offset: 3px;
+    }
+    button.active {
+      background: #f99dc8;
+      color: #21151a;
+      border-color: transparent;
+    }
+    button.active:hover {
+      background: #ffb4d5;
+    }
+    progress {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 4px;
+      border: 0;
+      appearance: none;
+    }
+    ::-webkit-progress-bar {
+      background: #c9cbd0;
+    }
+    ::-webkit-progress-value {
+      background: #ee5097;
+    }
+  </style>
+  <main>
+    <canvas width="1000" height="1000" hidden></canvas>
+    <section>
+      <strong>Connecting…</strong><span></span>
+      <div id="id"></div>
+    </section>
+    <progress hidden></progress>
+  </main>
+  <footer>
+    <div role="status">
+      <div id="status">nanode</div>
+      <div id="detail">Waiting for Windows</div>
+    </div>
+    <button id="pause">Pause</button>
+  </footer>
+  <script src="./worker.js" defer></script>
+</html>

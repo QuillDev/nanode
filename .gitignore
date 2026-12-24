@@ -1,0 +1,5 @@
+/worker-state/
+/target/
+/check/
+*.vrm
+.env*
