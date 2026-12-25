@@ -9,20 +9,27 @@ const FACE_DOWN: f64 = 0.23
 /// `side` is the picture's width and height in pixels.
 pub struct Float { window: u64, pub side: u64, scale: f64, top: u64, dc: u64, bits: u64, z: stage.Zone, row: Vec<u8>, held: Option<(u64, u64)>, dragged: bool, closing: bool }
 
-/// Opens hidden, in the bottom right corner, for a square picture of `size` points.
-pub fn Float.open(class: str, title: str, size: f64) -> Option<Float> needs { stage.Native, Callback } {
+/// Opens hidden for a square picture of `size` points, at `at` in points or else in the bottom right corner.
+pub fn Float.open(class: str, title: str, size: f64, bar: bool = true, at: Option<(i64, i64)> = .None) -> Option<Float> needs { stage.Native, Callback } {
     if !(std.os.target() is .Windows) { return .None }
     let scale = (win(c"user32.dll", c"GetDpiForSystem") % 65_536).to_f64() / 96.0
     let side = (size * scale + 0.5).to_u64()
-    let top = (BAR * scale + 0.5).to_u64()
+    let top = if bar { (BAR * scale + 0.5).to_u64() } else { 0 }
     let tall = top + side
     let z = stage.Zone.new(8192) ?? return .None
     let area = z.zeros(16)
     let _ = win(c"user32.dll", c"SystemParametersInfoW", 0x30, 0, area, 0)
     let x = less(stage.peek32(area + 8).to_u64(), side)
     let y = less(stage.peek32(area + 12).to_u64(), tall)
-    // Layered, on top of other windows, and on the taskbar.
-    let window = new_window(mut z, class, title, 0xc_0008, 0x8008_0000, x, y, side, tall)
+    if at is .Some(p) {
+        // Only where a screen still shows her middle.
+        let px = wrap(p.0.to_f64() * scale)
+        let py = wrap(p.1.to_f64() * scale)
+        let middle = less(px + side / 2, 0) + less(py + tall / 2, 0) * 4_294_967_296
+        if win(c"user32.dll", c"MonitorFromPoint", middle, 0) != 0 { x = px; y = py }
+    }
+    // Layered, on top of other windows, and with a bar also on the taskbar.
+    let window = new_window(mut z, class, title, if bar { 0xc_0008 } else { 0x8_0088 }, 0x8008_0000, x, y, side, tall)
     if window == 0 { return .None }
     z.clear()
     let info = z.many([40, side.to_u32(), (4_294_967_296 - tall).to_u32(), 0x20_0001, 0, 0, 0, 0, 0, 0])
@@ -33,11 +40,22 @@ pub fn Float.open(class: str, title: str, size: f64) -> Option<Float> needs { st
     if bitmap == 0 || bits == 0 { return .None }
     let _ = win(c"gdi32.dll", c"SelectObject", dc, bitmap)
     let f = Float { window: window, side: side, scale: scale, top: top, dc: dc, bits: bits, z: move z, row: Vec.filled(side * side * 4, 0), held: .None, dragged: false, closing: false }
-    f.draw_bar()
+    if bar { f.draw_bar() }
     .Some(f)
 }
 /// Subtracts the way Windows' 32-bit numbers do, below zero too.
 fn less(a: u64, b: u64) -> u64 { (a % 4_294_967_296 + 4_294_967_296 - b % 4_294_967_296) % 4_294_967_296 }
+
+/// A place on the desktop as Windows' 32-bit number.
+fn wrap(v: f64) -> u64 { if v < 0.0 { 4_294_967_296 - (-v + 0.5).to_u64() } else { (v + 0.5).to_u64() } }
+
+/// Her picture's left and top on the desktop, in points.
+pub fn Float.place(mut f: Float) -> (i64, i64) needs { stage.Native } {
+    f.z.clear()
+    let area = f.z.zeros(16)
+    let _ = win(c"user32.dll", c"GetWindowRect", f.window, area)
+    (std.f64.round(signed(stage.peek32(area)) / f.scale).to_i64(), std.f64.round(signed(stage.peek32(area + 4)) / f.scale).to_i64())
+}
 
 /// Where the bar starts, in points.
 fn Float.left(f: Float) -> f64 { (f.side.to_f64() / f.scale - BAR_WIDE) / 2.0 }

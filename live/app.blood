@@ -1,0 +1,58 @@
+/// Her run by another program, over its pipes. She says `click` when clicked and `at X Y` with her picture's corner in
+/// points when she has been put somewhere. She takes a clip's name on a line, and closes when her input does.
+namespace live
+
+/// Reads until the other program closes the pipe or ends.
+fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    loop {
+        held.clear()
+        if (std.sys.Stdio.read_in(mut held) ?? 0) == 0 { break }
+        for line in (held.to_str() ?? "").split("\n") {
+            if stage.Clip.named(std.text.trim(line)) is .Some(clip) { board.with_mutex { mut b => b.clip = .Some(clip) } }
+        }
+    }
+    board.with_mutex { mut b => b.quit = true }
+}
+
+fn follow(args: Vec<str>) needs { std.sys.Host, std.tasks.Tasks, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    let at: Option<(i64, i64)> = if args.len() == 4 { .Some((std.num.parse_i64(args[2]) ?? fail .Frame, std.num.parse_i64(args[3]) ?? fail .Frame)) } else { .None }
+    let board = std.sync.Shared.new_mutex(Board {})
+    defer std.sync.Shared.release_mutex(move board)
+    scope {
+        let ears = fork { obey(board) }
+        let done = try { stay(args[0], at, board)?; Option<stage.Error>.None } catch { _ => .Some(stage.Error.Card) }
+        // Asks the other program to close the pipe, which ends the reading.
+        let _ = try std.sys.Stdio.write_out("bye\n")
+        ears.join_ok()
+        if done is .Some(e) { fail e }
+    }
+}
+
+fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    pane.sharp()
+    let f = pane.Float.open("nakoCompanion", "Nako", SIZE, false, at) ?? fail .Card
+    let card = stage.Card.open(f.side.to_u32())?
+    let bytes = std.sys.Fs.read(model)?
+    let avatar = stage.Avatar.new(mut card, bytes.view_of())?
+    let me = avatar.wake(seconds(), std.sys.Clock.now())
+    me.ask(.Wave)
+
+    let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
+    let told: Option<(i64, i64)> = .None
+    while f.listen() is .Some(senses) {
+        let (cue, quit) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit) }
+        if quit { return }
+        if cue is .Some(clip) { me.ask(clip) }
+        if senses.clicked { std.sys.Stdio.write_out("click\n")? }
+        let here = f.place()
+        if !senses.held && told != .Some(here) {
+            told = .Some(here)
+            std.sys.Stdio.write_out("at ${here.0} ${here.1}\n")?
+        }
+        // The click opens the chat, so she doesn't answer it with a move.
+        avatar.live(mut card, mut me, seconds(), stage.Senses { clicked: false, ..senses })?
+        card.read(mut pixels)?
+        f.show(pixels)
+    }
+}
