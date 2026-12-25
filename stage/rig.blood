@@ -367,8 +367,16 @@ fn Rig.loop_of(mut r: Rig, clip: Clip) -> u64 {
     r.loops.len() - 1
 }
 
+/// A pose before it reaches the model's own bones, so two can be mixed.
+struct Still { turns: Vec<Q>, hips: V, springs: Vec<Q>, face: Vec<f64>, skirt: Vec<f64>, left: Foot, right: Foot }
+
 /// Works out one frame. `t` runs from 0 to 1 through the clip.
 pub fn Rig.pose(mut r: Rig, clip: Clip, t: f64) -> Pose {
+    let s = r.still(clip, t)
+    r.finish(s)
+}
+
+fn Rig.still(mut r: Rig, clip: Clip, t: f64) -> Still {
     let at = r.loop_of(clip)
     for i in 0..r.turns.len() { r.turns[i] = Q {} }
     let a = r.stand(clip, t)
@@ -398,10 +406,37 @@ pub fn Rig.pose(mut r: Rig, clip: Clip, t: f64) -> Pose {
         }
     }
 
-    // Carry the pose over to the model's own bones.
+    let hem = r.hem_at(at, t)
+    let skirt = r.skirt.drape(clip, a, sway, hem)
+    let springs: Vec<Q> = [r.nodes[s.node].turn for s in r.springs]
+    Still { turns: r.turns.clone(), hips: r.hips, springs: move springs, face: face(clip, a, t), skirt: move skirt, left: a.left, right: a.right }
+}
+
+/// Goes part of the way from one pose to another, keeping both feet on their paths.
+fn Rig.mix(mut r: Rig, a: Still, b: Still, k: f64) -> Still {
+    for i in 0..r.turns.len() { r.turns[i] = a.turns[i].toward(b.turns[i], k) }
+    r.hips = a.hips.times(1.0 - k).add(b.hips.times(k))
+    let left = a.left.toward(b.left, k)
+    let right = a.right.toward(b.right, k)
+    let _ = r.reach("left", left)
+    let _ = r.reach("right", right)
+    Still {
+        turns: r.turns.clone(), hips: r.hips, left: left, right: right,
+        springs: [a.springs[i].toward(b.springs[i], k) for i in 0..a.springs.len()],
+        face: [a.face[i] * (1.0 - k) + b.face[i] * k for i in 0..a.face.len()],
+        skirt: [a.skirt[i] * (1.0 - k) + b.skirt[i] * k for i in 0..a.skirt.len()],
+    }
+}
+
+/// Carries a pose over to the model's own bones.
+fn Rig.finish(mut r: Rig, s: Still) -> Pose {
+    for i in 0..r.springs.len() {
+        let node = r.springs[i].node
+        r.nodes[node].turn = s.springs[i]
+    }
     for i in 0..r.human.len() {
         let node = r.human[i].node
-        r.nodes[node].turn = r.human[i].above.back().mul(r.turns[i]).mul(r.human[i].above).mul(r.human[i].own)
+        r.nodes[node].turn = r.human[i].above.back().mul(s.turns[i]).mul(r.human[i].above).mul(r.human[i].own)
     }
     let hips = r.human[r.bone("hips")].node
     let above = Place {}
@@ -410,13 +445,11 @@ pub fn Rig.pose(mut r: Rig, clip: Clip, t: f64) -> Pose {
         above = place(r.nodes[up].at, r.nodes[up].turn, r.nodes[up].scale).mul(above)
         up = r.nodes[up].parent
     }
-    r.nodes[hips].at = above.undo(r.hips)
+    r.nodes[hips].at = above.undo(s.hips)
     let world = settle(r.nodes, r.order)
     let bones: Vec<Place> = [world[r.joints[i]].mul(r.inverse[i]) for i in 0..r.joints.len()]
-    let hem = r.hem_at(at, t)
-    let skirt = r.skirt.drape(clip, a, sway, hem)
-    let normals = r.skirt.normals(skirt)
-    Pose { bones: move bones, face: face(clip, a, t), skirt: move skirt, normals: move normals, left: a.left, right: a.right }
+    let normals = r.skirt.normals(s.skirt)
+    Pose { bones: move bones, face: s.face.clone(), skirt: s.skirt.clone(), normals: move normals, left: s.left, right: s.right }
 }
 
 /// The weight of each of the head's shapes, numbered as in the model.
@@ -434,5 +467,10 @@ fn face(clip: Clip, a: Act, t: f64) -> Vec<f64> {
     out[18] = a.squeeze
     out[19] = a.wink
     out[21] = a.smile * 0.83
+    if clip == .Held {
+        out[6] = 0.3
+        out[15] = 0.35
+        out[25] = 0.8
+    }
     out
 }

@@ -1,7 +1,7 @@
 /// `serve` runs the website. The other commands work on the same queue while it runs.
 namespace server
 
-const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | get ID"
+const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | cue CLIP | get ID"
 struct Stop { why: str }
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
@@ -72,6 +72,10 @@ fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, s
             frame = .Some(at.to_i64())
         }
         return say("${queue.add(args[1], frame)?}")
+    }
+    if command == "cue" && n == 2 {
+        if stage.Clip.named(args[1]) is .None { fail Stop { why: "No such clip" } }
+        return queue.cue(args[1], now())?
     }
     if command == "get" && n == 2 {
         let id = std.num.parse_i64(args[1]) ?? fail Stop { why: USAGE }

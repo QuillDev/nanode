@@ -3,9 +3,11 @@ namespace pane
 
 const BAR: f64 = 32.0
 const BAR_WIDE: f64 = 200.0
+/// Where her face is, as a share of the picture from its top.
+const FACE_DOWN: f64 = 0.23
 
 /// `side` is the picture's width and height in pixels.
-pub struct Float { window: u64, pub side: u64, scale: f64, top: u64, dc: u64, bits: u64, z: stage.Zone, row: Vec<u8>, held: Option<(u64, u64)>, closing: bool }
+pub struct Float { window: u64, pub side: u64, scale: f64, top: u64, dc: u64, bits: u64, z: stage.Zone, row: Vec<u8>, held: Option<(u64, u64)>, dragged: bool, closing: bool }
 
 /// Opens hidden, in the bottom right corner, for a square picture of `size` points.
 pub fn Float.open(class: str, title: str, size: f64) -> Option<Float> needs { stage.Native, Callback } {
@@ -30,7 +32,7 @@ pub fn Float.open(class: str, title: str, size: f64) -> Option<Float> needs { st
     let bits = stage.peek64(out)
     if bitmap == 0 || bits == 0 { return .None }
     let _ = win(c"gdi32.dll", c"SelectObject", dc, bitmap)
-    let f = Float { window: window, side: side, scale: scale, top: top, dc: dc, bits: bits, z: move z, row: Vec.filled(side * side * 4, 0), held: .None, closing: false }
+    let f = Float { window: window, side: side, scale: scale, top: top, dc: dc, bits: bits, z: move z, row: Vec.filled(side * side * 4, 0), held: .None, dragged: false, closing: false }
     f.draw_bar()
     .Some(f)
 }
@@ -101,26 +103,33 @@ pub fn Float.show(mut f: Float, rgba: [u8]) needs { stage.Native } {
     let _ = win(c"dwmapi.dll", c"DwmFlush")
 }
 
-/// Moves the window with the mouse. Returns false once it should close.
-pub fn Float.listen(mut f: Float) -> bool needs { stage.Native } {
+/// A 32-bit number that may be below zero.
+fn signed(v: u32) -> f64 { if v >= 0x8000_0000 { v.to_f64() - 4_294_967_296.0 } else { v.to_f64() } }
+
+/// Moves the window with the mouse, and returns what she can sense. `.None` means it should close.
+/// Dragging her or the bar picks her up. Windows sends clicks on empty pixels to whatever is behind.
+pub fn Float.listen(mut f: Float) -> Option<stage.Senses> needs { stage.Native } {
+    let clicked = false
     loop {
         f.z.clear()
         let m = f.z.zeros(48)
         if !yes(win(c"user32.dll", c"PeekMessageW", m, 0, 0, 0, 1)) { break }
         let kind = stage.peek32(m + 8).to_u64()
         if stage.peek64(m) == f.window {
-            if kind == HEARD { return false }
+            if kind == HEARD { return .None }
             let x = stage.peek64(m + 24) % 65_536
             let y = stage.peek64(m + 24) / 65_536 % 65_536
             let along = x.to_f64() / f.scale - f.left()
             let on_bar = y < f.top && along >= 0.0 && along < BAR_WIDE
             let on_x = on_bar && along >= BAR_WIDE - BAR
-            if kind == 0x201 && on_bar {
-                if on_x { f.closing = true } else { f.held = .Some((x, y)) }
+            if kind == 0x201 {
+                if on_x { f.closing = true } else { f.held = .Some((x, y)); f.dragged = on_bar }
                 let _ = win(c"user32.dll", c"SetCapture", f.window)
             }
             if kind == 0x202 {
-                if f.closing && on_x { return false }
+                if f.closing && on_x { return .None }
+                clicked = f.held is .Some(_) && !f.dragged
+                f.held = .None
                 let _ = win(c"user32.dll", c"ReleaseCapture")
             }
         }
@@ -131,11 +140,22 @@ pub fn Float.listen(mut f: Float) -> bool needs { stage.Native } {
         f.held = .None
         f.closing = false
     }
+    f.z.clear()
+    let at = f.z.zeros(8)
+    let area = f.z.zeros(16)
+    let _ = win(c"user32.dll", c"GetCursorPos", at)
+    let _ = win(c"user32.dll", c"GetWindowRect", f.window, area)
+    let x = signed(stage.peek32(at)) - signed(stage.peek32(area))
+    let y = signed(stage.peek32(at + 4)) - signed(stage.peek32(area + 4))
     if f.held is .Some(grab) {
-        f.z.clear()
-        let at = f.z.zeros(8)
-        let _ = win(c"user32.dll", c"GetCursorPos", at)
-        let _ = win(c"user32.dll", c"SetWindowPos", f.window, 0, less(stage.peek32(at).to_u64(), grab.0), less(stage.peek32(at + 4).to_u64(), grab.1), 0, 0, 0x15)
+        // A few points of movement tell a drag from a click.
+        if std.f64.hypot(x - grab.0.to_f64(), y - grab.1.to_f64()) > 4.0 * f.scale { f.dragged = true }
+        if f.dragged { let _ = win(c"user32.dll", c"SetWindowPos", f.window, 0, less(stage.peek32(at).to_u64(), grab.0), less(stage.peek32(at + 4).to_u64(), grab.1), 0, 0, 0x15) }
     }
-    true
+    let _ = win(c"user32.dll", c"GetWindowRect", f.window, area)
+    let side = f.side.to_f64()
+    .Some(stage.Senses {
+        x: (x - side / 2.0) / f.scale, y: (y - f.top.to_f64() - side * FACE_DOWN) / f.scale, along: signed(stage.peek32(area)) / f.scale,
+        held: f.held is .Some(_) && f.dragged, clicked: clicked,
+    })
 }

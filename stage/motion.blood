@@ -2,7 +2,7 @@
 namespace stage
 
 @derive(Copy, Eq)
-pub enum Clip { Twirl, Wave, Hop, Peace, Playful, Walk, Turn, Bend, Sit }
+pub enum Clip { Twirl, Wave, Hop, Peace, Playful, Walk, Turn, Bend, Sit, Idle, Held }
 
 pub fn Clip.named(name: str) -> Option<Clip> {
     match name {
@@ -18,13 +18,14 @@ pub fn Clip.named(name: str) -> Option<Clip> {
         _ => .None,
     }
 }
-/// Motion frames in one loop.
+/// Motion frames in one loop. Idle and Held are only for the live avatar, so they have no name to render by.
 pub fn Clip.frames(c: Clip) -> u64 {
     match c {
         .Twirl | .Walk | .Bend => 96,
         .Wave | .Peace => 84,
         .Hop => 72,
-        .Playful => 192,
+        .Playful | .Idle => 192,
+        .Held => 48,
         .Turn => 120,
         .Sit => 144,
     }
@@ -33,10 +34,15 @@ pub fn Clip.seconds(c: Clip) -> f64 {
     let pace = match c { .Playful => 0.55, .Walk => 0.68, _ => 1.0 }
     c.frames().to_f64() * pace / 24.0
 }
-fn Clip.gesture(c: Clip) -> bool { c is .Twirl | .Wave | .Hop | .Peace }
+fn Clip.gesture(c: Clip) -> bool { c is .Twirl | .Wave | .Hop | .Peace | .Idle | .Held }
 
 @derive(Copy)
 struct Foot { at: V = V {}, pitch: f64 = 0.0, yaw: f64 = 0.0, knee: f64 = 0.0 }
+fn Foot.toward(a: Foot, b: Foot, k: f64) -> Foot {
+    Foot { at: a.at.times(1.0 - k).add(b.at.times(k)), pitch: a.pitch + (b.pitch - a.pitch) * k, yaw: a.yaw + around(b.yaw - a.yaw) * k, knee: a.knee + around(b.knee - a.knee) * k }
+}
+/// The same angle, taken the short way round.
+fn around(a: f64) -> f64 { std.f64.atan2(sin(a), cos(a)) }
 
 @derive(Copy)
 struct Act {
@@ -179,6 +185,22 @@ fn gesture(clip: Clip, t: f64) -> Act {
             a.smile += 0.288 * hold(t, 0.22, 0.375, 0.622, 0.94)
             a.squeeze = hold(t, 0.291, 0.362, 0.492, 0.563)
         }
+        .Idle => {
+            a.root = vec(0.014 * swing, -0.009 - 0.002 * breath, 0.0)
+            a.roll = -0.012 * swing
+            a.lean += 0.007 * breath
+            a.chest = 0.021 * swing
+            a.look = -0.021 * swing
+            a.tilt = 0.028 * sin(t * TAU + 0.8)
+        }
+        .Held => {
+            // Hanging from the scruff, feet kicking.
+            a.root = vec(0.0, 0.03, 0.0)
+            a.lean -= 0.03
+            a.open = 0.5 + 0.06 * swing
+            a.chest = 0.05 * swing
+            a.smile = 0.08
+        }
         _ => {
             let peace = clip == .Peace
             let pose = hold(t, 0.071, 0.347, 0.68, 0.966)
@@ -205,6 +227,10 @@ fn gesture(clip: Clip, t: f64) -> Act {
     let hop = clip == .Hop
     a.left = planted(1.0, 0.0, push, air, pivot, hop, ball)
     a.right = planted(-1.0, kick, push, air, pivot, hop, ball)
+    if clip == .Held {
+        a.left = Foot { at: vec(0.07, 0.19, 0.05 + 0.06 * swing), pitch: 0.55, knee: 0.056 }
+        a.right = Foot { at: vec(-0.07, 0.21, 0.0 - 0.06 * swing), pitch: 0.65, knee: -0.056 }
+    }
     a
 }
 
@@ -332,7 +358,7 @@ fn trail(drive: Vec<f64>, dt: f64, lap: f64, f: f64, damp: f64, limited: bool, l
 /// The base of the tail stays seated in the skirt vent. Drive the next joint and let the softer links trail it.
 fn wag(clip: Clip, k: Keys, dt: f64) -> Vec<f64> {
     let n = k.x.len()
-    let cycles = match clip { .Walk => 2.0, .Playful | .Sit => 4.0, _ => 3.0 }
+    let cycles = match clip { .Walk => 2.0, .Held => 1.0, .Playful | .Sit | .Idle => 4.0, _ => 3.0 }
     let g = clip.gesture()
     let drive: Vec<V> = []
     for i in 0..n {

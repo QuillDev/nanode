@@ -24,6 +24,8 @@ test "strangers can't pair, unpair, look or take work" {
             assert web.call(ask("/api/unpair", "", PAGE_ORIGIN).body_text("{}")).status == 401
             assert web.call(http.TestReq.get("/api/state").host("render.example.org")).status == 401
             assert web.call(ask("/render/v1/next", mine, PAGE_ORIGIN)).status == 403
+            queue.cue("wave", now())?
+            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).status == 403
             assert !queue.approved(pc.secret)?
 
             let session = "signed-in"
@@ -33,6 +35,7 @@ test "strangers can't pair, unpair, look or take work" {
             assert web.call(ask("/api/pair", owner, "https://evil.example.org").body_text(claim)).status == 403
             assert !queue.approved(pc.secret)?
             assert web.call(ask("/api/pair", owner, PAGE_ORIGIN).body_text(claim)).status == 200
+            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).body_text()? == "\"wave\""
             let job = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN))
             assert job.status == 200 && job.body_text()?.contains("\"clip\":\"hop\"")
         }

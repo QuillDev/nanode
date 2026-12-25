@@ -47,7 +47,7 @@ fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", mo
     for c in sent.headers.get_all("Set-Cookie") {
         if c.starts_with("__Host-nanode=") && c.len() >= 78 {
             w.secret = c[14..78].clone()
-            keep_secret(w.folder, w.secret)
+            pane.keep_secret(w.folder, w.secret)
         }
     }
     sent.body.clone()
@@ -139,7 +139,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
 
 /// Runs until the window asks it to quit.
 pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
-    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: saved_secret(folder), model: [], beat: 0, renewed: 0 }
+    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), model: [], beat: 0, renewed: 0 }
     // Empty until the model has loaded.
     let artists: Vec<Artist> = []
     let paired = false

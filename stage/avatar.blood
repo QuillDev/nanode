@@ -184,7 +184,7 @@ pub fn Avatar.new(mut card: Card, b: [u8]) -> Avatar needs { Native } fails { st
 }
 
 /// The head's shapes that a clip can use.
-const FACE: [u64; 6] = [1, 2, 11, 18, 19, 21]
+const FACE: [u64; 9] = [1, 2, 6, 11, 15, 18, 19, 21, 25]
 
 fn parts_of(parts: Vec<Part>, mesh: u64) -> Part {
     for p in parts { if p.mesh == mesh { return p } }
@@ -287,7 +287,7 @@ fn Frame.add(mut f: Frame, kind: u32, p: Part, at: Place, wisp: bool, lip: bool,
 fn Clip.angle(c: Clip) -> f64 {
     match c {
         .Twirl => 7.0,
-        .Wave => -7.0,
+        .Wave | .Idle | .Held => -7.0,
         .Hop => -20.0,
         .Peace => -5.0,
         .Playful | .Walk => -30.0,
@@ -297,18 +297,28 @@ fn Clip.angle(c: Clip) -> f64 {
     }
 }
 
-/// Draws one moment of a clip. `t` runs from 0 to 1. With `clear` there is nothing behind her, and colours come out multiplied by their alpha.
-pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64, clear: bool = false) needs { Native } fails { Error } {
+/// Where the camera looks from, in radians around her, what it looks at, and how many meters it sees.
+@derive(Copy)
+struct View { angle: f64, target: V, size: f64 }
+
+/// Draws one moment of a clip. `t` runs from 0 to 1.
+pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64) needs { Native } fails { Error } {
     let pose = a.rig.pose(clip, t)
     let hop = clip == .Hop
     let sit = clip == .Sit
-    let angle = clip.angle() * PI / 180.0
     let target = vec(pick(clip == .Twirl, 0.044, 0.0), pick(hop, 0.917, 0.847), pick(sit, -0.065, 0.04))
+    a.paint(mut card, pose, View { angle: clip.angle() * PI / 180.0, target: target, size: pick(hop, 1.99, 1.845) }, sit, false)?
+}
+
+/// With `clear` there is nothing behind her, and colours come out multiplied by their alpha.
+fn Avatar.paint(mut a: Avatar, mut card: Card, pose: Pose, v: View, sit: bool, clear: bool) needs { Native } fails { Error } {
+    let angle = v.angle
+    let target = v.target
     let eye = vec(target.x + 4.0 * sin(angle), 1.21, target.z + 4.0 * cos(angle))
     let z = eye.sub(target).unit()
     let x = vec(0.0, 1.0, 0.0).cross(z).unit()
     let y = z.cross(x)
-    let zoom = 2.0 / pick(hop, 1.99, 1.845)
+    let zoom = 2.0 / v.size
     let f = Frame {
         view: Place { x: vec(x.x, y.x, z.x), y: vec(x.y, y.y, z.y), z: vec(x.z, y.z, z.z), at: vec(-x.dot(eye), -y.dot(eye), -z.dot(eye)) },
         projection: Place { x: vec(zoom, 0.0, 0.0), y: vec(0.0, zoom, 0.0), z: vec(0.0, 0.0, -2.0 / 15.9), at: vec(0.0, 0.0, -16.1 / 15.9) },

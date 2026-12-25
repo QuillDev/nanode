@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds nanode.exe for the queue at NANODE_ORIGIN. XWIN is a folder made by `xwin splat`.
+# Builds nanode.exe and live.exe for the queue at NANODE_ORIGIN. XWIN is a folder made by `xwin splat`.
 set -eu
 cd "$(dirname "$0")"
 [[ "${NANODE_ORIGIN:?}" =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]] || { echo "NANODE_ORIGIN must be an HTTPS origin with no trailing slash" >&2; exit 1; }
@@ -9,9 +9,10 @@ export INCLUDE="$X/crt/include;$X/sdk/include/ucrt;$X/sdk/include/um;$X/sdk/incl
 export CPATH="${INCLUDE//;/:}"
 (cd nanode/icon && llvm-rc /FO nanode_icon.lib nanode.rc)
 mkdir -p target
-cp nanode/main.blood target/main.blood
-trap 'cp target/main.blood nanode/main.blood' EXIT
-sed -i "s#https://render.example.org#$NANODE_ORIGIN#" nanode/main.blood
+cp nanode/main.blood live/cues.blood target/
+trap 'cp target/main.blood nanode/; cp target/cues.blood live/' EXIT
+sed -i "s#https://render.example.org#$NANODE_ORIGIN#" nanode/main.blood live/cues.blood
 "${BLOOD:-blood}" build nanode --target x86_64-pc-windows-msvc -o target/nanode.exe
+"${BLOOD:-blood}" build live --target x86_64-pc-windows-msvc -o target/live.exe
 # Without this Windows opens a console beside the app.
 llvm-objcopy --subsystem windows target/nanode.exe

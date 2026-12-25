@@ -54,3 +54,15 @@ test "a lease that ran out can't deliver, and the third loss fails the job" {
         assert sql"SELECT count(*) FROM jobs WHERE status = 'failed'".scalar<i64>()? == 1
     }
 }
+
+test "a move is made once, the newest wins, and a late one is dropped" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        cue("hop", 1000)?
+        cue("wave", 1001)?
+        assert take_cue(1002)? == .Some("wave")
+        assert take_cue(1002)? is .None
+        cue("hop", 1000)?
+        assert take_cue(1000 + CUE_TIME + 1)? is .None
+    }
+}

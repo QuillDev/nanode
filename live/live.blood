@@ -1,40 +1,51 @@
-/// The avatar moving on the desktop, with nothing behind her. She goes through her moves one after another.
+/// The avatar living on the desktop, with nothing behind her.
 namespace live
 
 const SIZE: f64 = 560.0
-const CLIPS: [stage.Clip; 9] = [.Wave, .Peace, .Hop, .Twirl, .Playful, .Walk, .Turn, .Bend, .Sit]
 
-/// `live MODEL`
+/// `live MODEL [ORIGIN FOLDER]`
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    provide { std.Unsafe } { provide { stage.Native, pane.Callback } { run()? } }
+    provide { std.Unsafe } { provide { stage.Native, pane.Callback, http.DnsLookup, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 1 && args.len() != 3 { fail .Frame }
+        let origin = if args.len() == 3 { args[1].clone() } else { ORIGIN }
+        let folder = if args.len() == 3 { args[2].clone() } else { std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "nanode") }
+        let near = origin.starts_with("http://127.0.0.1:")
+        let board = std.sync.Shared.new_mutex(Board {})
+        defer std.sync.Shared.release_mutex(move board)
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: near, allow_private_ips: near }) } {
+            scope {
+                let ears = fork { hear(origin, folder, board) }
+                let done = try { run(args[0], board)?; Option<stage.Error>.None } catch { _ => .Some(stage.Error.Card) }
+                board.with_mutex { mut b => b.quit = true }
+                ears.join_ok()
+                if done is .Some(e) { fail e }
+            }
+        }
+    } }
 }
 
-fn run() needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    let args = std.os.args()
-    if args.len() != 1 { fail .Frame }
+fn seconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1e9 }
+
+fn run(model: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
     pane.sharp()
     let f = pane.Float.open("nanodeLive", "Nako", SIZE) ?? fail .Card
     let card = stage.Card.open(f.side.to_u32())?
-    let model = std.sys.Fs.read(args[0])?
-    let avatar = stage.Avatar.new(mut card, model.view_of())?
+    let bytes = std.sys.Fs.read(model)?
+    let avatar = stage.Avatar.new(mut card, bytes.view_of())?
+    let me = avatar.wake(seconds(), std.sys.Clock.now())
+    me.ask(.Wave)
 
-    let clip: u64 = 0
     let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
-    let from = std.sys.Clock.now()
-    let began = from
+    let from = seconds()
     let frames: u64 = 0
-    while f.listen() {
-        let t = (std.sys.Clock.now() - began).to_f64() / 1e9 / CLIPS[clip].seconds()
-        if t >= 1.0 {
-            clip = (clip + 1) % CLIPS.len()
-            began = std.sys.Clock.now()
-            t = 0.0
-        }
-        avatar.show(mut card, CLIPS[clip], t, true)?
+    while f.listen() is .Some(senses) {
+        let cue = board.with_mutex { mut b => let c = b.clip; b.clip = .None; c }
+        if cue is .Some(clip) { me.ask(clip) }
+        avatar.live(mut card, mut me, seconds(), senses)?
         card.read(mut pixels)?
         f.show(pixels)
         frames += 1
     }
-    let ms = (std.sys.Clock.now() - from) / 1_000_000
-    std.sys.Stdio.write_out("${card.name}\n$frames frames in $ms ms\n")?
+    std.sys.Stdio.write_out("${card.name}\n$frames frames in ${((seconds() - from) * 1000.0).to_u64()} ms\n")?
 }

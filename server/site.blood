@@ -8,11 +8,11 @@ const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'unsafe-in
 
 @derive(Copy, Eq)
 enum Route {
-    Hello, Next, Busy, Paused, Fullscreen, Finish, Fail, Model,
+    Hello, Next, Busy, Paused, Fullscreen, Finish, Fail, Model, Cue,
     Page, Script, Icon,
     LoginOptions, Login, RegisterOptions, Register, Logout, State, Result, Pair, Unpair,
 }
-const ROUTES: [(http.Method, str, Route); 20] = [
+const ROUTES: [(http.Method, str, Route); 21] = [
     (.Post, "/render/v1/hello", .Hello),
     (.Post, "/render/v1/next", .Next),
     (.Post, "/render/v1/busy", .Busy),
@@ -21,6 +21,7 @@ const ROUTES: [(http.Method, str, Route); 20] = [
     (.Post, "/render/v1/finish", .Finish),
     (.Post, "/render/v1/fail", .Fail),
     (.Get, "/render/v1/model.vrm", .Model),
+    (.Post, "/api/cue", .Cue),
     (.Get, "/", .Page),
     (.Get, "/site.js", .Script),
     (.Get, "/icon.png", .Icon),
@@ -34,7 +35,7 @@ const ROUTES: [(http.Method, str, Route); 20] = [
     (.Post, "/api/pair", .Pair),
     (.Post, "/api/unpair", .Unpair),
 ]
-fn Route.renders(r: Route) -> bool { r is .Hello | .Next | .Busy | .Paused | .Fullscreen | .Finish | .Fail | .Model }
+fn Route.renders(r: Route) -> bool { r is .Hello | .Next | .Busy | .Paused | .Fullscreen | .Finish | .Fail | .Model | .Cue }
 fn Route.owner(r: Route) -> bool { r is .State | .Result | .Pair | .Unpair }
 fn Route.limit(r: Route) -> u64 { if r == .Finish { MOST_RENDER } else if r.renders() { 0 } else { MOST_JSON } }
 
@@ -109,6 +110,7 @@ fn render(route: Route, req: http.Request, files: Files) -> http.Response needs 
             return if h.secret == "" { out } else { with_cookie(move out, "__Host-nanode", h.secret, 31_536_000) }
         }
         .Model => return http.Response.bytes(200, files.model.clone()).with_content_type("application/octet-stream"),
+        .Cue => return http.Response.json(200, queue.take_cue(now())?),
         .Finish => queue.finish(secret, lease, req.body_bytes().to_vec(), gpu_of(req), now())?,
         .Fail => queue.give_up(secret, lease, now())?,
         .Paused => queue.beat(secret, .Paused, lease, now())?,
