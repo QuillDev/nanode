@@ -5,7 +5,8 @@ const ORIGIN: str = "https://render.example.org"
 
 /// `nanode [ORIGIN FOLDER]`
 pub fn main() needs { std.sys.Host } {
-    provide { std.Unsafe } { provide { stage.Native, Callback, http.DnsLookup, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { stage.Native, Callback, http.DnsLookup, std.tasks.PoolTasks, pane.Callback } {
+        pane.sharp()
         let args = std.os.args()
         let origin = if args.len() == 2 { args[0].clone() } else { ORIGIN }
         let home = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
@@ -23,9 +24,9 @@ pub fn main() needs { std.sys.Host } {
                 let tray = fork { run_tray(board) }
                 if !show(folder, board) {
                     z.clear()
-                    let why = z.text("nanode couldn't open its window. Update your graphics driver, then open it again.")
+                    let why = z.text("nanode couldn't open its window. Open it again, and restart Windows if that doesn't help.")
                     let _ = z.align(8)
-                    if std.os.target() is .Windows { let _ = win(c"user32.dll", c"MessageBoxW", 0, why, z.text("nanode"), 0x10) }
+                    if std.os.target() is .Windows { let _ = pane.win(c"user32.dll", c"MessageBoxW", 0, why, z.text("nanode"), 0x10) }
                 }
                 board.with_mutex { mut b => b.quit = true }
                 tray.join_ok()

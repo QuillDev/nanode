@@ -1,10 +1,11 @@
 # nanode
 
-Draws one avatar on a Windows PC's graphics card, for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`). Blood's window library contains C.
+Draws one avatar on a Windows PC's graphics card, for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`).
 
 - `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
 - `nanode` is the app: pairing, rendering, the window and the tray icon.
 - `queue` and `server` are the queue, its website and its commands.
+- `pane` is the window both apps use, drawn in Blood through Windows' own calls.
 - `live` is a window that shows her moving.
 
 Blood's TLS and cryptography are unaudited.

@@ -1,0 +1,7 @@
+/// A plain window for Windows, drawn in Blood.
+Package {
+    name: "pane"
+    version: "0.1.0"
+    deps: [Dep { name: "stage", allow_ffi: true }]
+    ffi: Ffi { symbols: ["nanode_window_message"] }
+}

@@ -1,0 +1,303 @@
+/// A fixed-size window. Each frame is drawn off screen and then shown whole. Sizes are in points, 96 to the inch.
+/// Its buttons are real Windows buttons, so the keyboard and screen readers can use them.
+namespace pane
+
+const HEARD: u64 = 0x8001
+/// What `listen` returns when the window's X is pressed. Anything else is a button's number.
+pub const CLOSE: u64 = 0
+const STYLE: u64 = 0x02ca_0000
+const COPY_PIXELS: u64 = 0x00cc_0020
+
+pub shareable extern service Callback {
+    @target(os: "windows") @c_symbol("nanode_window_message") fn window_message() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+}
+
+@derive(Copy)
+struct Sheet { dc: u64, bitmap: u64, bits: u64, w: u64, h: u64 }
+struct Key { id: u64, window: u64, label: str, used: bool }
+struct Letters { size: u64, face: str, font: u64 }
+/// `shared` is memory the message function reads: the sheet to show, whether the keyboard was used last, then room for its structs.
+pub struct Pane { pub window: u64, shared: u64, w: f64, h: f64, dpi: u64, sheet: Sheet, pictures: Vec<Sheet>, keys: Vec<Key>, fonts: Vec<Letters>, z: stage.Zone, over: u64 }
+
+/// Windows calls this for every message to the window, also while it is being dragged.
+@target(os: "windows")
+@c_fn("nanode_window_message")
+pub fn window_message(window: u64, message: u32, a: u64, b: u64) -> u64 {
+    provide { std.Unsafe } { provide { stage.Native } {
+        let at = win(c"user32.dll", c"GetWindowLongPtrW", window, 0xffff_ffeb)
+        match message {
+            0x0f => if at != 0 {
+                let dc = win(c"user32.dll", c"BeginPaint", window, at + 64)
+                let _ = win(c"user32.dll", c"GetClientRect", window, at + 160)
+                let _ = win(c"gdi32.dll", c"StretchBlt", dc, 0, 0, stage.peek32(at + 168).to_u64(), stage.peek32(at + 172).to_u64(), stage.peek64(at), 0, 0, stage.peek64(at + 8), stage.peek64(at + 16), COPY_PIXELS)
+                let _ = win(c"user32.dll", c"EndPaint", window, at + 64)
+                return 0
+            }
+            0x2b => if at != 0 {
+                let button = stage.peek64(b + 24)
+                let dc = stage.peek64(b + 32)
+                let _ = stage.Native.put_longs(at + 192, [0u64], 8)
+                let _ = win(c"user32.dll", c"MapWindowPoints", button, window, at + 192, 1)
+                let _ = win(c"gdi32.dll", c"BitBlt", dc, 0, 0, stage.peek32(b + 48).to_u64(), stage.peek32(b + 52).to_u64(), stage.peek64(at), stage.peek32(at + 192).to_u64(), stage.peek32(at + 196).to_u64(), COPY_PIXELS)
+                // Focused, and the user has been using the keyboard.
+                if (stage.peek32(b + 16) & 0x10) != 0 && stage.peek64(at + 24) == 1 { let _ = win(c"user32.dll", c"DrawFocusRect", dc, b + 40) }
+                return 1
+            }
+            0x14 => return 1,
+            0x10 => { let _ = win(c"user32.dll", c"PostMessageW", window, HEARD, CLOSE); return 0 }
+            0x111 => { let _ = win(c"user32.dll", c"PostMessageW", window, HEARD, a % 65_536); return 0 }
+            // Moved to a screen with another scale. Windows says where to go, and `begin` draws at the new size.
+            0x2e0 => {
+                let x = stage.peek32(b).to_u64()
+                let y = stage.peek32(b + 4).to_u64()
+                let _ = win(c"user32.dll", c"SetWindowPos", window, 0, x, y, (stage.peek32(b + 8).to_u64() + 4_294_967_296 - x) % 4_294_967_296, (stage.peek32(b + 12).to_u64() + 4_294_967_296 - y) % 4_294_967_296, 0x14)
+                return 0
+            }
+            _ => {}
+        }
+        win(c"user32.dll", c"DefWindowProcW", window, message.to_u64(), a, b)
+    } }
+}
+
+/// Memory Windows can draw on, as red, green, blue and one unused byte.
+fn Pane.new_sheet(mut p: Pane, w: u64, h: u64) -> Sheet needs { stage.Native } {
+    p.z.clear()
+    let info = p.z.many([40, w.to_u32(), (4_294_967_296 - h).to_u32(), 0x20_0001, 3, 0, 0, 0, 0, 0, 0xff, 0xff00, 0xff_0000])
+    let bits = p.z.zeros(8)
+    let dc = win(c"gdi32.dll", c"CreateCompatibleDC", 0)
+    let bitmap = win(c"gdi32.dll", c"CreateDIBSection", dc, info, 0, bits, 0, 0)
+    let _ = win(c"gdi32.dll", c"SelectObject", dc, bitmap)
+    let _ = win(c"gdi32.dll", c"SetBkMode", dc, 1)
+    // Averages when shrinking a picture.
+    let _ = win(c"gdi32.dll", c"SetStretchBltMode", dc, 4)
+    Sheet { dc: dc, bitmap: bitmap, bits: stage.peek64(bits), w: w, h: h }
+}
+fn Sheet.drop(s: Sheet) needs { stage.Native } {
+    if s.dc != 0 { let _ = win(c"gdi32.dll", c"DeleteDC", s.dc) }
+    if s.bitmap != 0 { let _ = win(c"gdi32.dll", c"DeleteObject", s.bitmap) }
+}
+
+fn Pane.px(p: Pane, points: f64) -> u64 { (points * p.dpi.to_f64() / 96.0 + 0.5).to_u64() }
+
+/// The whole window's size, with its frame, for a drawing of `w` by `h` points.
+fn Pane.outer(mut p: Pane) -> (u64, u64) needs { stage.Native } {
+    p.z.clear()
+    let r = p.z.many([0, 0, p.px(p.w).to_u32(), p.px(p.h).to_u32()])
+    let _ = win(c"user32.dll", c"AdjustWindowRectExForDpi", r, STYLE, 0, 0, p.dpi)
+    let side = { stage.peek32(r + 8).to_u64() + 4_294_967_296 - stage.peek32(r).to_u64() }
+    let tall = { stage.peek32(r + 12).to_u64() + 4_294_967_296 - stage.peek32(r + 4).to_u64() }
+    (side % 4_294_967_296, tall % 4_294_967_296)
+}
+
+/// Opens a window whose drawing is `w` by `h` points. Its title bar takes the colour `bar`.
+pub fn Pane.open(class: str, title: str, w: f64, h: f64, bar: u32) -> Option<Pane> needs { stage.Native, Callback } {
+    if !(std.os.target() is .Windows) { return .None }
+    let none = Sheet { dc: 0, bitmap: 0, bits: 0, w: 0, h: 0 }
+    let shared = stage.Zone.new(256) ?? return .None
+    let p = Pane { window: 0, shared: shared.base, w: w, h: h, dpi: win(c"user32.dll", c"GetDpiForSystem") % 65_536, sheet: none, pictures: [], keys: [], fonts: [], z: stage.Zone.new(8192) ?? return .None, over: 0 }
+    let (wide, tall) = p.outer()
+    p.z.clear()
+    let name = p.z.text(class)
+    let at = p.z.align(8)
+    p.z.u32(80)
+    p.z.u32(0)
+    p.z.u64(if std.os.target() is .Windows { Callback.window_message().raw() } else { 0 })
+    p.z.u64(0)
+    p.z.u64(program())
+    p.z.u64(icon(11))
+    p.z.u64(win(c"user32.dll", c"LoadCursorW", 0, 32_512))
+    p.z.u64(0)
+    p.z.u64(0)
+    p.z.u64(name)
+    p.z.u64(icon(49))
+    let _ = win(c"user32.dll", c"RegisterClassExW", at)
+    p.window = win(c"user32.dll", c"CreateWindowExW", 0, name, p.z.text(title), STYLE, 0x8000_0000, 0x8000_0000, wide, tall, 0, 0, program(), 0)
+    if p.window == 0 { return .None }
+    let _ = win(c"dwmapi.dll", c"DwmSetWindowAttribute", p.window, 35, p.z.many([swap(bar)]), 4)
+    .Some(p)
+}
+
+pub fn Pane.show(p: Pane, how: u64) needs { stage.Native } { let _ = win(c"user32.dll", c"ShowWindow", p.window, how) }
+pub fn Pane.raise(p: Pane) needs { stage.Native } {
+    p.show(9)
+    let _ = win(c"user32.dll", c"SetForegroundWindow", p.window)
+}
+
+/// The window's scale now. A frame drawn at another scale should be drawn again.
+pub fn Pane.scale(p: Pane) -> u64 needs { stage.Native } { win(c"user32.dll", c"GetDpiForWindow", p.window) % 65_536 }
+
+/// Windows keeps colours as blue, green, red.
+fn swap(rgb: u32) -> u32 { rgb % 256 * 65_536 + rgb / 256 % 256 * 256 + rgb / 65_536 % 256 }
+
+/// Starts a frame filled with one colour.
+pub fn Pane.begin(mut p: Pane, rgb: u32) needs { stage.Native } {
+    let dpi = p.scale()
+    if dpi != 0 && (dpi != p.dpi || p.sheet.dc == 0) {
+        p.dpi = dpi
+        for f in p.fonts { let _ = win(c"gdi32.dll", c"DeleteObject", f.font) }
+        p.fonts.clear()
+        let (wide, tall) = p.outer()
+        let _ = win(c"user32.dll", c"SetWindowPos", p.window, 0, 0, 0, wide, tall, 0x16)
+        let old = p.sheet
+        let new = p.new_sheet(p.px(p.w), p.px(p.h))
+        p.sheet = new
+        let _ = stage.Native.put_longs(p.shared, [new.dc, new.w, new.h], 24)
+        let _ = win(c"user32.dll", c"SetWindowLongPtrW", p.window, 0xffff_ffeb, p.shared)
+        old.drop()
+    }
+    for i in 0..p.keys.len() { p.keys[i].used = false }
+    p.round(0.0, 0.0, p.w, p.h, 0.0, rgb, rgb)
+}
+
+/// Shows the finished frame, and hides buttons it didn't draw.
+pub fn Pane.finish(mut p: Pane) needs { stage.Native } {
+    for k in p.keys { if !k.used { let _ = win(c"user32.dll", c"ShowWindow", k.window, 0) } }
+    let _ = win(c"user32.dll", c"RedrawWindow", p.window, 0, 0, 0x1a1)
+}
+
+/// A filled rectangle with smooth round corners, over the colour `behind`.
+pub fn Pane.round(mut p: Pane, x: f64, y: f64, w: f64, h: f64, r: f64, rgb: u32, behind: u32) needs { stage.Native } {
+    let _ = win(c"gdi32.dll", c"GdiFlush")
+    let left = p.px(x)
+    let top = p.px(y)
+    let wide = p.px(x + w) - left
+    let tall = p.px(y + h) - top
+    if p.sheet.bits == 0 || left + wide > p.sheet.w || top + tall > p.sheet.h { return }
+    let rr = r * p.dpi.to_f64() / 96.0
+    let row: Vec<u8> = Vec.filled(wide * 4, 0)
+    for j in 0..tall {
+        for i in 0..wide {
+            let c = cover(i.to_f64() + 0.5, j.to_f64() + 0.5, wide.to_f64(), tall.to_f64(), rr)
+            row[i * 4] = mix(rgb / 65_536 % 256, behind / 65_536 % 256, c)
+            row[i * 4 + 1] = mix(rgb / 256 % 256, behind / 256 % 256, c)
+            row[i * 4 + 2] = mix(rgb % 256, behind % 256, c)
+        }
+        let _ = stage.Native.put_bytes(p.sheet.bits + ((top + j) * p.sheet.w + left) * 4, row, wide * 4)
+    }
+}
+/// How much of the pixel centred on `x`, `y` a rounded rectangle covers, from 0 to 1.
+fn cover(x: f64, y: f64, w: f64, h: f64, r: f64) -> f64 {
+    let dx = if x < r { r - x } else if x > w - r { x - w + r } else { return 1.0 }
+    let dy = if y < r { r - y } else if y > h - r { y - h + r } else { return 1.0 }
+    let past = std.f64.sqrt(dx * dx + dy * dy) - r + 0.5
+    if past <= 0.0 { 1.0 } else if past >= 1.0 { 0.0 } else { 1.0 - past }
+}
+fn mix(a: u32, b: u32, t: f64) -> u8 { (a.to_f64() * t + b.to_f64() * (1.0 - t) + 0.5).to_u8() }
+
+/// Keeps an RGBA picture as number `n`, counting from 0. Its transparency is ignored.
+pub fn Pane.load(mut p: Pane, n: u64, rgba: [u8], w: u64, h: u64) needs { stage.Native } {
+    while p.pictures.len() <= n { p.pictures.push(Sheet { dc: 0, bitmap: 0, bits: 0, w: 0, h: 0 }) }
+    if p.pictures[n].w != w || p.pictures[n].h != h {
+        p.pictures[n].drop()
+        let new = p.new_sheet(w, h)
+        p.pictures[n] = new
+    }
+    let _ = win(c"gdi32.dll", c"GdiFlush")
+    if p.pictures[n].bits != 0 && rgba.len() == w * h * 4 { let _ = stage.Native.put_bytes(p.pictures[n].bits, rgba, rgba.len()) }
+}
+pub fn Pane.picture(p: Pane, n: u64, x: f64, y: f64, w: f64, h: f64) needs { stage.Native } {
+    if n >= p.pictures.len() { return }
+    let s = p.pictures[n]
+    let _ = win(c"gdi32.dll", c"StretchBlt", p.sheet.dc, p.px(x), p.px(y), p.px(w), p.px(h), s.dc, 0, 0, s.w, s.h, COPY_PIXELS)
+}
+
+@derive(Copy)
+pub enum Face { Plain, Strong, Mono }
+fn Pane.font(mut p: Pane, size: f64, face: Face) -> u64 needs { stage.Native } {
+    let tall = p.px(size)
+    let name = match face { .Plain => "Segoe UI", .Strong => "Segoe UI Semibold", .Mono => "Consolas" }
+    for f in p.fonts { if f.size == tall && f.face == name { return f.font } }
+    p.z.clear()
+    // A LOGFONTW: the height as a negative number, 600 or 400 for the weight, and ClearType.
+    let at = p.z.many([(4_294_967_296 - tall).to_u32(), 0, 0, 0, if face is .Strong { 600 } else { 400 }, 0x0100_0000, 0x0005_0000])
+    let _ = p.z.text(name)
+    let _ = p.z.zeros(64)
+    let font = win(c"gdi32.dll", c"CreateFontIndirectW", at)
+    p.fonts.push(Letters { size: tall, face: name, font: font })
+    font
+}
+
+/// One line of text, centred up and down in its box and cut short with dots when it is too long.
+pub fn Pane.words(mut p: Pane, text: str, x: f64, y: f64, w: f64, h: f64, size: f64, face: Face, rgb: u32, centred: bool) needs { stage.Native } {
+    let _ = win(c"gdi32.dll", c"SelectObject", p.sheet.dc, p.font(size, face))
+    let _ = win(c"gdi32.dll", c"SetTextColor", p.sheet.dc, swap(rgb).to_u64())
+    p.z.clear()
+    let box = p.z.many([p.px(x).to_u32(), p.px(y).to_u32(), p.px(x + w).to_u32(), p.px(y + h).to_u32()])
+    let _ = win(c"user32.dll", c"DrawTextW", p.sheet.dc, p.z.text(text), 0xffff_ffff, box, if centred { 0x8825 } else { 0x8824 })
+}
+
+/// A round-ended button. `id` is at least 100, and `listen` returns it when it is pressed.
+pub fn Pane.button(mut p: Pane, id: u64, label: str, x: f64, y: f64, w: f64, h: f64, size: f64, rgb: u32, hover: u32, behind: u32) needs { stage.Native } {
+    p.round(x, y, w, h, h / 2.0, if p.over == id { hover } else { rgb }, behind)
+    p.words(label, x, y, w, h, size, .Strong, 0xfafafa, true)
+    let found = p.keys.len()
+    for i in 0..p.keys.len() { if p.keys[i].id == id { found = i } }
+    let left = p.px(x)
+    let top = p.px(y)
+    let wide = p.px(x + w) - left
+    let tall = p.px(y + h) - top
+    p.z.clear()
+    if found == p.keys.len() {
+        let made = win(c"user32.dll", c"CreateWindowExW", 0, p.z.text("BUTTON"), p.z.text(label), 0x4001_000b, left, top, wide, tall, p.window, id, program(), 0)
+        p.keys.push(Key { id: id, window: made, label: label.clone(), used: true })
+    } else if p.keys[found].label != label {
+        p.keys[found].label = label.clone()
+        let _ = win(c"user32.dll", c"SetWindowTextW", p.keys[found].window, p.z.text(label))
+    }
+    p.keys[found].used = true
+    let _ = win(c"user32.dll", c"SetWindowPos", p.keys[found].window, 0, left, top, wide, tall, 0x54)
+}
+
+/// Waits up to `ms` for something to happen, and returns the buttons pressed since the last call.
+pub fn Pane.listen(mut p: Pane, ms: u64) -> Vec<u64> needs { stage.Native } {
+    let out: Vec<u64> = []
+    let _ = win(c"user32.dll", c"MsgWaitForMultipleObjectsEx", 0, 0, ms, 0x4ff, 4)
+    loop {
+        p.z.clear()
+        let m = p.z.zeros(48)
+        if !yes(win(c"user32.dll", c"PeekMessageW", m, 0, 0, 0, 1)) { break }
+        if stage.peek64(m) == p.window && stage.peek32(m + 8).to_u64() == HEARD { out.push(stage.peek64(m + 16)); continue }
+        // The focus box shows once Tab or an arrow is pressed, until the next click.
+        let kind = stage.peek32(m + 8)
+        let key = stage.peek64(m + 16)
+        if kind == 0x100 && (key == 9 || (key >= 0x25 && key <= 0x28)) {
+            let _ = stage.Native.put_longs(p.shared + 24, [1u64], 8)
+            let _ = win(c"user32.dll", c"RedrawWindow", p.window, 0, 0, 0x81)
+        }
+        if kind == 0x201 { let _ = stage.Native.put_longs(p.shared + 24, [0u64], 8) }
+        if yes(win(c"user32.dll", c"IsDialogMessageW", p.window, m)) { continue }
+        let _ = win(c"user32.dll", c"TranslateMessage", m)
+        let _ = win(c"user32.dll", c"DispatchMessageW", m)
+    }
+    p.z.clear()
+    let at = p.z.zeros(8)
+    let _ = win(c"user32.dll", c"GetCursorPos", at)
+    let under = win(c"user32.dll", c"WindowFromPoint", stage.peek64(at))
+    p.over = 0
+    for k in p.keys { if k.used && k.window == under { p.over = k.id } }
+    out
+}
+/// The button under the mouse, or 0.
+pub fn Pane.hovered(p: Pane) -> u64 { p.over }
+
+/// Puts text on the clipboard.
+pub fn Pane.to_clipboard(p: Pane, text: str) -> bool needs { stage.Native } {
+    let units = std.utf16.utf8_to_utf16(text)
+    let bytes: Vec<u8> = []
+    for u in units { bytes.push_bytes([(u % 256).to_u8(), (u / 256).to_u8()]) }
+    bytes.push_bytes([0, 0])
+    let memory = win(c"kernel32.dll", c"GlobalAlloc", 2, bytes.len())
+    let at = win(c"kernel32.dll", c"GlobalLock", memory)
+    if at == 0 { return false }
+    let _ = stage.Native.put_bytes(at, bytes, bytes.len())
+    let _ = win(c"kernel32.dll", c"GlobalUnlock", memory)
+    // Windows owns the memory once it takes it.
+    let kept = yes(win(c"user32.dll", c"OpenClipboard", p.window)) && {
+        let _ = win(c"user32.dll", c"EmptyClipboard")
+        let took = win(c"user32.dll", c"SetClipboardData", 13, memory) != 0
+        let _ = win(c"user32.dll", c"CloseClipboard")
+        took
+    }
+    if !kept { let _ = win(c"kernel32.dll", c"GlobalFree", memory) }
+    kept
+}

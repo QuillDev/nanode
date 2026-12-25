@@ -15,35 +15,19 @@ shareable extern service Callback {
     @target(os: "windows") @c_symbol("nanode_tray_message") fn tray_message() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
 }
 
-/// Calls a Windows function by name, or returns 0 when there is none.
-fn win(library: std.ffi.CStr, name: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> u64 needs { stage.Native } {
-    let f = stage.symbol(stage.library(library), name) ?? return 0
-    stage.ask(f, a, b, c, d, e, g, h, i, j, k, l, m)
-}
-/// The same for a function that answers yes or no, whose upper half may be anything.
-fn yes(n: u64) -> bool { n % 4_294_967_296 != 0 }
-
 /// Windows calls this for every message to the tray's hidden window.
 @target(os: "windows")
 @c_fn("nanode_tray_message")
 pub fn tray_message(window: u64, message: u32, a: u64, b: u64) -> u64 {
     provide { std.Unsafe } { provide { stage.Native } {
         let kind = message.to_u64()
-        if kind == FROM_ICON { let _ = win(c"user32.dll", c"PostMessageW", window, HEARD, b % 65_536); return 0 }
+        if kind == FROM_ICON { let _ = pane.win(c"user32.dll", c"PostMessageW", window, HEARD, b % 65_536); return 0 }
         // Explorer drops the icons when it restarts, and says so with a message numbered at run time.
-        if kind >= 0xc000 && kind == win(c"user32.dll", c"RegisterWindowMessageA", c"TaskbarCreated".as_ptr()) % 4_294_967_296 {
-            let _ = win(c"user32.dll", c"PostMessageW", window, HEARD, EXPLORER_BACK)
+        if kind >= 0xc000 && kind == pane.win(c"user32.dll", c"RegisterWindowMessageA", c"TaskbarCreated".as_ptr()) % 4_294_967_296 {
+            let _ = pane.win(c"user32.dll", c"PostMessageW", window, HEARD, EXPLORER_BACK)
         }
-        win(c"user32.dll", c"DefWindowProcW", window, kind, a, b)
+        pane.win(c"user32.dll", c"DefWindowProcW", window, kind, a, b)
     } }
-}
-
-fn program() -> u64 needs { stage.Native } { win(c"kernel32.dll", c"GetModuleHandleW") }
-
-/// The program's own icon at the size Windows uses for `metric`.
-fn icon(metric: u64) -> u64 needs { stage.Native } {
-    let side = win(c"user32.dll", c"GetSystemMetrics", metric) % 65_536
-    win(c"user32.dll", c"LoadImageW", program(), 1, 1, side, side, 0x8000)
 }
 
 /// Adds the icon (0) or removes it (2).
@@ -55,23 +39,23 @@ fn show_icon(mut z: stage.Zone, window: u64, action: u64) -> bool needs { stage.
     z.u32(1)
     z.u32(7)
     z.u32(FROM_ICON.to_u32())
-    z.u64(icon(49))
+    z.u64(pane.icon(49))
     let _ = z.text("nanode")
     let _ = z.zeros(976 - (z.used - (at - z.base)))
-    yes(win(c"shell32.dll", c"Shell_NotifyIconW", action, at))
+    pane.yes(pane.win(c"shell32.dll", c"Shell_NotifyIconW", action, at))
 }
 
 fn menu(mut z: stage.Zone, window: u64) -> u64 needs { stage.Native } {
     z.clear()
-    let list = win(c"user32.dll", c"CreatePopupMenu")
-    let _ = win(c"user32.dll", c"AppendMenuW", list, 0, OPEN, z.text("Open nanode"))
-    let _ = win(c"user32.dll", c"AppendMenuW", list, 0, QUIT, z.text("Quit"))
+    let list = pane.win(c"user32.dll", c"CreatePopupMenu")
+    let _ = pane.win(c"user32.dll", c"AppendMenuW", list, 0, OPEN, z.text("Open nanode"))
+    let _ = pane.win(c"user32.dll", c"AppendMenuW", list, 0, QUIT, z.text("Quit"))
     let at = z.zeros(8)
-    let _ = win(c"user32.dll", c"GetCursorPos", at)
+    let _ = pane.win(c"user32.dll", c"GetCursorPos", at)
     // Without focus the menu would stay open when you click elsewhere.
-    let _ = win(c"user32.dll", c"SetForegroundWindow", window)
-    let picked = win(c"user32.dll", c"TrackPopupMenu", list, 0x182, stage.peek32(at).to_u64(), stage.peek32(at + 4).to_u64(), 0, window) % 65_536
-    let _ = win(c"user32.dll", c"DestroyMenu", list)
+    let _ = pane.win(c"user32.dll", c"SetForegroundWindow", window)
+    let picked = pane.win(c"user32.dll", c"TrackPopupMenu", list, 0x182, stage.peek32(at).to_u64(), stage.peek32(at + 4).to_u64(), 0, window) % 65_536
+    let _ = pane.win(c"user32.dll", c"DestroyMenu", list)
     picked
 }
 
@@ -85,27 +69,27 @@ fn edge(rect: u64, i: u64) -> i64 needs { stage.Native } {
 fn screen_taken(mut z: stage.Zone) -> bool needs { stage.Native } {
     z.clear()
     let state = z.zeros(8)
-    let asked = win(c"shell32.dll", c"SHQueryUserNotificationState", state) % 4_294_967_296
+    let asked = pane.win(c"shell32.dll", c"SHQueryUserNotificationState", state) % 4_294_967_296
     let said = stage.peek32(state)
     // Windows also answers "busy" (2) for some ordinary windows, so those are measured below.
     if asked == 0 && (said == 3 || said == 4) { return true }
-    let front = win(c"user32.dll", c"GetForegroundWindow")
-    if front == 0 || front == win(c"user32.dll", c"GetDesktopWindow") || front == win(c"user32.dll", c"GetShellWindow") { return false }
+    let front = pane.win(c"user32.dll", c"GetForegroundWindow")
+    if front == 0 || front == pane.win(c"user32.dll", c"GetDesktopWindow") || front == pane.win(c"user32.dll", c"GetShellWindow") { return false }
     // A maximized window can cover a screen that has no taskbar.
-    if yes(win(c"user32.dll", c"IsZoomed", front)) { return false }
+    if pane.yes(pane.win(c"user32.dll", c"IsZoomed", front)) { return false }
     let name: [u8; 64] = [0; 64]
     let into = z.zeros(64)
-    let n = win(c"user32.dll", c"GetClassNameA", front, into, 64) % 65_536
+    let n = pane.win(c"user32.dll", c"GetClassNameA", front, into, 64) % 65_536
     let _ = stage.Native.get_bytes(mut name, into, 64)
     let kind = std.text.from_utf8_lossy(name[0..n])
     if kind == "WorkerW" || kind == "Progman" || kind == "Shell_TrayWnd" { return false }
     let r = z.zeros(16)
     let info = z.zeros(40)
     z.clear()
-    let monitor = win(c"user32.dll", c"MonitorFromWindow", front, 2)
+    let monitor = pane.win(c"user32.dll", c"MonitorFromWindow", front, 2)
     let size: [u32; 1] = [40]
     let _ = stage.Native.put_words(info, size, 4)
-    if !yes(win(c"user32.dll", c"GetWindowRect", front, r)) || !yes(win(c"user32.dll", c"GetMonitorInfoW", monitor, info)) { return false }
+    if !pane.yes(pane.win(c"user32.dll", c"GetWindowRect", front, r)) || !pane.yes(pane.win(c"user32.dll", c"GetMonitorInfoW", monitor, info)) { return false }
     let same = true
     for i in 0..4u64 {
         let ours = edge(r, i)
@@ -113,16 +97,16 @@ fn screen_taken(mut z: stage.Zone) -> bool needs { stage.Native } {
         if ours != screen { same = false }
         if (i < 2 && ours > screen) || (i >= 2 && ours < screen) { return false }
     }
-    same || (win(c"user32.dll", c"GetWindowLongW", front, 0xffff_fff0) & 0xc0_0000) == 0
+    same || (pane.win(c"user32.dll", c"GetWindowLongW", front, 0xffff_fff0) & 0xc0_0000) == 0
 }
 
 /// Brings a running copy forward. False when there is none.
 fn wake_other(mut z: stage.Zone) -> bool needs { stage.Native } {
     z.clear()
-    let other = win(c"user32.dll", c"FindWindowW", z.text(CLASS))
+    let other = pane.win(c"user32.dll", c"FindWindowW", z.text(CLASS))
     if other == 0 { return false }
-    let _ = win(c"user32.dll", c"AllowSetForegroundWindow", 0xffff_ffff)
-    let _ = win(c"user32.dll", c"PostMessageW", other, HEARD, LEFT_UP)
+    let _ = pane.win(c"user32.dll", c"AllowSetForegroundWindow", 0xffff_ffff)
+    let _ = pane.win(c"user32.dll", c"PostMessageW", other, HEARD, LEFT_UP)
     true
 }
 
@@ -136,23 +120,23 @@ fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { stage.Native,
     z.u32(0)
     z.u64(if std.os.target() is .Windows { Callback.tray_message().raw() } else { 0 })
     z.u64(0)
-    z.u64(program())
+    z.u64(pane.program())
     for _ in 0..4 { z.u64(0) }
     z.u64(class)
     z.u64(0)
-    let _ = win(c"user32.dll", c"RegisterClassExW", at)
+    let _ = pane.win(c"user32.dll", c"RegisterClassExW", at)
     // Hidden, but not message-only: those don't hear Explorer come back.
-    let window = win(c"user32.dll", c"CreateWindowExW", 0, class, class, 0, 0, 0, 0, 0, 0, 0, program(), 0)
+    let window = pane.win(c"user32.dll", c"CreateWindowExW", 0, class, class, 0, 0, 0, 0, 0, 0, 0, pane.program(), 0)
     let up = window != 0 && show_icon(mut z, window, 0)
     board.with_mutex { mut b => b.tray = up }
     let looked: u64 = 0
     while !quitting(board) {
-        let _ = win(c"user32.dll", c"MsgWaitForMultipleObjectsEx", 0, 0, 250, 0x4ff, 4)
+        let _ = pane.win(c"user32.dll", c"MsgWaitForMultipleObjectsEx", 0, 0, 250, 0x4ff, 4)
         loop {
             z.clear()
             let m = z.zeros(48)
-            if !yes(win(c"user32.dll", c"PeekMessageW", m, 0, 0, 0, 1)) { break }
-            if stage.peek32(m + 8).to_u64() != HEARD { let _ = win(c"user32.dll", c"DispatchMessageW", m); continue }
+            if !pane.yes(pane.win(c"user32.dll", c"PeekMessageW", m, 0, 0, 0, 1)) { break }
+            if stage.peek32(m + 8).to_u64() != HEARD { let _ = pane.win(c"user32.dll", c"DispatchMessageW", m); continue }
             let what = stage.peek64(m + 16)
             let picked = if what == LEFT_UP { OPEN } else if what == RIGHT_UP { menu(mut z, window) } else { 0 }
             if what == EXPLORER_BACK { let again = show_icon(mut z, window, 0); board.with_mutex { mut b => b.tray = again } }
