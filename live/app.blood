@@ -44,7 +44,11 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
         let (cue, quit) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit) }
         if quit { return }
         if cue is .Some(clip) { me.ask(clip) }
-        if senses.clicked { std.sys.Stdio.write_out("click\n")? }
+        if senses.clicked {
+            // Windows gives the keyboard only to the program that was clicked, unless that one lets others take it.
+            let _ = pane.win(c"user32.dll", c"AllowSetForegroundWindow", 0xffff_ffff)
+            std.sys.Stdio.write_out("click\n")?
+        }
         let here = f.place()
         if !senses.held && told != .Some(here) {
             told = .Some(here)
