@@ -5,8 +5,8 @@ Draws one avatar on a Windows PC's graphics card, for a queue you run. Stills ar
 - `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
 - `nanode` is the app: pairing, rendering, the window and the tray icon.
 - `queue` and `server` are the queue, its website and its commands.
-- `pane` is the window both apps use, drawn in Blood through Windows' own calls.
-- `live` is a window that shows her moving.
+- `pane` is the windows both apps use, drawn in Blood through Windows' own calls.
+- `live` shows her moving on the desktop with nothing behind her, under a bar that drags and closes her.
 
 Blood's TLS and cryptography are unaudited.
 

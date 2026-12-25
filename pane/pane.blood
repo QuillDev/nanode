@@ -89,6 +89,25 @@ fn Pane.outer(mut p: Pane) -> (u64, u64) needs { stage.Native } {
     (side % 4_294_967_296, tall % 4_294_967_296)
 }
 
+fn new_window(mut z: stage.Zone, class: str, title: str, extra: u64, style: u64, x: u64, y: u64, w: u64, h: u64) -> u64 needs { stage.Native, Callback } {
+    z.clear()
+    let name = z.text(class)
+    let at = z.align(8)
+    z.u32(80)
+    z.u32(0)
+    z.u64(if std.os.target() is .Windows { Callback.window_message().raw() } else { 0 })
+    z.u64(0)
+    z.u64(program())
+    z.u64(icon(11))
+    z.u64(win(c"user32.dll", c"LoadCursorW", 0, 32_512))
+    z.u64(0)
+    z.u64(0)
+    z.u64(name)
+    z.u64(icon(49))
+    let _ = win(c"user32.dll", c"RegisterClassExW", at)
+    win(c"user32.dll", c"CreateWindowExW", extra, name, z.text(title), style, x, y, w, h, 0, 0, program(), 0)
+}
+
 /// Opens a window whose drawing is `w` by `h` points. Its title bar takes the colour `bar`.
 pub fn Pane.open(class: str, title: str, w: f64, h: f64, bar: u32) -> Option<Pane> needs { stage.Native, Callback } {
     if !(std.os.target() is .Windows) { return .None }
@@ -96,22 +115,7 @@ pub fn Pane.open(class: str, title: str, w: f64, h: f64, bar: u32) -> Option<Pan
     let shared = stage.Zone.new(256) ?? return .None
     let p = Pane { window: 0, shared: shared.base, w: w, h: h, dpi: win(c"user32.dll", c"GetDpiForSystem") % 65_536, sheet: none, pictures: [], keys: [], fonts: [], z: stage.Zone.new(8192) ?? return .None, over: 0 }
     let (wide, tall) = p.outer()
-    p.z.clear()
-    let name = p.z.text(class)
-    let at = p.z.align(8)
-    p.z.u32(80)
-    p.z.u32(0)
-    p.z.u64(if std.os.target() is .Windows { Callback.window_message().raw() } else { 0 })
-    p.z.u64(0)
-    p.z.u64(program())
-    p.z.u64(icon(11))
-    p.z.u64(win(c"user32.dll", c"LoadCursorW", 0, 32_512))
-    p.z.u64(0)
-    p.z.u64(0)
-    p.z.u64(name)
-    p.z.u64(icon(49))
-    let _ = win(c"user32.dll", c"RegisterClassExW", at)
-    p.window = win(c"user32.dll", c"CreateWindowExW", 0, name, p.z.text(title), STYLE, 0x8000_0000, 0x8000_0000, wide, tall, 0, 0, program(), 0)
+    p.window = new_window(mut p.z, class, title, 0, STYLE, 0x8000_0000, 0x8000_0000, wide, tall)
     if p.window == 0 { return .None }
     let _ = win(c"dwmapi.dll", c"DwmSetWindowAttribute", p.window, 35, p.z.many([swap(bar)]), 4)
     .Some(p)

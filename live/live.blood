@@ -1,14 +1,8 @@
-/// A window with the avatar moving in it. The buttons choose what she does.
+/// The avatar moving on the desktop, with nothing behind her. She goes through her moves one after another.
 namespace live
 
-const SIDE: u64 = 1000
-const WIDTH: f64 = 560.0
-const DARK: u32 = 0x18181b
-
-const CLIPS: [(str, stage.Clip); 9] = [
-    ("Wave", .Wave), ("Peace", .Peace), ("Hop", .Hop), ("Twirl", .Twirl), ("Playful", .Playful),
-    ("Walk", .Walk), ("Turn", .Turn), ("Bend", .Bend), ("Sit", .Sit),
-]
+const SIZE: f64 = 560.0
+const CLIPS: [stage.Clip; 9] = [.Wave, .Peace, .Hop, .Twirl, .Playful, .Walk, .Turn, .Bend, .Sit]
 
 /// `live MODEL`
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
@@ -19,35 +13,27 @@ fn run() needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoE
     let args = std.os.args()
     if args.len() != 1 { fail .Frame }
     pane.sharp()
-    let card = stage.Card.open(SIDE.to_u32())?
+    let f = pane.Float.open("nanodeLive", "Nako", SIZE) ?? fail .Card
+    let card = stage.Card.open(f.side.to_u32())?
     let model = std.sys.Fs.read(args[0])?
     let avatar = stage.Avatar.new(mut card, model.view_of())?
-    let p = pane.Pane.open("nanodeLive", "Nako", WIDTH, 620.0, DARK) ?? fail .Card
 
-    let clip: stage.Clip = .Wave
-    let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4, 0)
+    let clip: u64 = 0
+    let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
     let from = std.sys.Clock.now()
     let began = from
     let frames: u64 = 0
-    let open = true
-    while open {
-        let t = std.f64.fract((std.sys.Clock.now() - began).to_f64() / 1e9 / clip.seconds())
-        avatar.show(mut card, clip, t)?
-        card.read(mut pixels)?
-        p.load(0, pixels, SIDE, SIDE)
-        p.begin(DARK)
-        p.picture(0, 0.0, 0.0, WIDTH, WIDTH)
-        for i in 0..CLIPS.len() { p.button(100 + i, CLIPS[i].0, 12.0 + i.to_f64() * 60.0, 572.0, 56.0, 36.0, 13.0, if CLIPS[i].1 == clip { 0xdb2777 } else { 0x3f3f46 }, 0x52525b, DARK) }
-        p.finish()
-        if frames == 0 { p.show(5) }
-        frames += 1
-        for what in p.listen(1) {
-            if what == pane.CLOSE { open = false }
-            if what >= 100 && what < 100 + CLIPS.len() {
-                clip = CLIPS[what - 100].1
-                began = std.sys.Clock.now()
-            }
+    while f.listen() {
+        let t = (std.sys.Clock.now() - began).to_f64() / 1e9 / CLIPS[clip].seconds()
+        if t >= 1.0 {
+            clip = (clip + 1) % CLIPS.len()
+            began = std.sys.Clock.now()
+            t = 0.0
         }
+        avatar.show(mut card, CLIPS[clip], t, true)?
+        card.read(mut pixels)?
+        f.show(pixels)
+        frames += 1
     }
     let ms = (std.sys.Clock.now() - from) / 1_000_000
     std.sys.Stdio.write_out("${card.name}\n$frames frames in $ms ms\n")?

@@ -297,8 +297,8 @@ fn Clip.angle(c: Clip) -> f64 {
     }
 }
 
-/// Draws one moment of a clip. `t` runs from 0 to 1.
-pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64) needs { Native } fails { Error } {
+/// Draws one moment of a clip. `t` runs from 0 to 1. With `clear` there is nothing behind her, and colours come out multiplied by their alpha.
+pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64, clear: bool = false) needs { Native } fails { Error } {
     let pose = a.rig.pose(clip, t)
     let hop = clip == .Hop
     let sit = clip == .Sit
@@ -353,7 +353,7 @@ pub fn Avatar.show(mut a: Avatar, mut card: Card, clip: Clip, t: f64) needs { Na
     push_v(mut light, f.view.turn(vec(0.0, 1.0, 0.0)), 0.0)
     push_v(mut light, color(0xfff9ee).times(0.29), 0.0)
     push_v(mut light, color(0xadbed4).times(0.29), 0.0)
-    push_v(mut light, vec(229.0, 232.0, 238.0).times(1.0 / 255.0), 1.0)
+    if clear { push_v(mut light, V {}, 0.0) } else { push_v(mut light, vec(229.0, 232.0, 238.0).times(1.0 / 255.0), 1.0) }
     let bones: Vec<u32> = []
     for m in pose.bones { push_place(mut bones, m) }
     push_place(mut bones, Place {})
