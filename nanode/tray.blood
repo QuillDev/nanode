@@ -87,9 +87,12 @@ fn screen_taken(mut z: stage.Zone) -> bool needs { stage.Native } {
     let state = z.zeros(8)
     let asked = win(c"shell32.dll", c"SHQueryUserNotificationState", state) % 4_294_967_296
     let said = stage.peek32(state)
-    if asked == 0 && said >= 2 && said <= 4 { return true }
+    // Windows also answers "busy" (2) for some ordinary windows, so those are measured below.
+    if asked == 0 && (said == 3 || said == 4) { return true }
     let front = win(c"user32.dll", c"GetForegroundWindow")
     if front == 0 || front == win(c"user32.dll", c"GetDesktopWindow") || front == win(c"user32.dll", c"GetShellWindow") { return false }
+    // A maximized window can cover a screen that has no taskbar.
+    if yes(win(c"user32.dll", c"IsZoomed", front)) { return false }
     let name: [u8; 64] = [0; 64]
     let into = z.zeros(64)
     let n = win(c"user32.dll", c"GetClassNameA", front, into, 64) % 65_536

@@ -5,9 +5,9 @@ const WIDTH: f32 = 394.0
 const HEIGHT: f32 = 476.0
 
 @derive(Copy, Eq)
-pub enum Msg { Pause }
+pub enum Msg { Pause, Copy }
 
-struct Screen { title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, picture: ui.ImageId, face: ui.ImageId, pressed: bool }
+struct Screen { title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, picture: ui.ImageId, face: ui.ImageId, pressed: bool, copy: bool, copied: str }
 
 fn ink(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
 fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, rgb: u32, face: u8) {
@@ -24,7 +24,11 @@ fn draw(s: Screen, mut v: ui.View<Msg>) {
                 v.spacer("gap", .Fill, .Fixed(10.0))
                 words(mut v, "title", s.title, 22.0, 0x18181b, ui.FACE_SEMIBOLD)
                 if s.line != "" { words(mut v, "line", s.line, 14.0, 0x52525b, ui.FACE_REGULAR) }
-                if s.code != "" { words(mut v, "code", s.code, 24.0, 0x18181b, ui.FACE_MONO) }
+                if s.code != "" {
+                    words(mut v, "code", s.code, 24.0, 0x18181b, ui.FACE_MONO)
+                    let copy = v.style(ui.Style { bg: ink(0x18181b), hover_bg: ink(0x3f3f46), color: ink(0xfafafa), radius: 18.0, pad: ui.Insets.xy(18.0, 9.0), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                    v.button_box("copy", if s.copied == s.code { "Copied" } else { "Copy ID" }, .Hug, .Fixed(36.0), copy, .Copy)
+                }
             }
         }
         let pill = v.style(ui.Style { bg: ink(0x18181b), radius: 30.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } })
@@ -44,9 +48,11 @@ fn draw(s: Screen, mut v: ui.View<Msg>) {
     }
 }
 
-fn on(mut s: Screen, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    s.manual = !s.manual
-    s.pressed = true
+fn on(mut s: Screen, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Pause => { s.manual = !s.manual; s.pressed = true }
+        .Copy => s.copy = true,
+    }
     move cmds
 }
 
@@ -101,7 +107,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         z.clear()
         let _ = win(c"dwmapi.dll", c"DwmSetWindowAttribute", window, 35, z.many([0xeee8e5]), 4)
     }
-    let s = Screen { title: "", line: "", code: "", busy: false, ready: false, manual: false, full: false, picture: ui.ImageId.none(), face: ui.ImageId.none(), pressed: false }
+    let s = Screen { title: "", line: "", code: "", busy: false, ready: false, manual: false, full: false, picture: ui.ImageId.none(), face: ui.ImageId.none(), pressed: false, copy: false, copied: "" }
     let art: Option<image.Image> = try image.decode(face(folder), image.Caps {})
     if art is .Some(art) {
         round(mut art)
@@ -117,6 +123,10 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             let paused = s.manual
             board.with_mutex { mut b => b.manual = paused }
             std.sys.Fs.write_atomic(std.path.join(folder, "paused"), std.bytes.of_str(if paused { "yes" } else { "no" })) ?? ()
+        }
+        if s.copy {
+            s.copy = false
+            if sh.clipboard_write(s.code) { s.copied = s.code.clone() }
         }
         let pixels: Vec<u8> = []
         let (quit, raise, tray) = board.with_mutex { mut b =>
