@@ -1,15 +1,39 @@
 /// Her run by the Nako app as a module's client part, in the folder with `model.vrm`. She says `click` when clicked and `at X Y` with her picture's corner in
-/// points when she has been put somewhere. She takes a clip's name on a line, and closes when her input does.
+/// points when she has been put somewhere. She moves when the app says a chat
+/// finished, failed or needs the owner, and closes when her input does.
 namespace live
 
-/// Reads until the other program closes the pipe or ends.
+@derive(std.Json)
+struct ChatNote { id: str, status: Option<str>, own: bool }
+
+/// Her move when one of the owner's chats changes. `was` is empty for a chat she hears of for the first time.
+fn reaction(was: Option<str>, now: str) -> Option<stage.Clip> {
+    if was.is_none() || was == .Some(now.clone()) { return .None }
+    match now {
+        "needs you" | "failed" => .Some(.Wave),
+        "done" => .Some(.Peace),
+        _ => .None,
+    }
+}
+
+/// Reads until the app closes the pipe or ends.
 fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
     let held = std.bytes.Bytes.new()
+    let rest = std.bytes.Bytes.new()
+    let known: Map<str, str> = Map.new()
     loop {
         held.clear()
         if (std.sys.Stdio.read_in(mut held) ?? 0) == 0 { break }
-        for line in (held.to_str() ?? "").split("\n") {
-            if stage.Clip.named(std.text.trim(line)) is .Some(clip) { board.with_mutex { mut b => b.clip = .Some(clip) } }
+        rest.push_bytes(held.view_of())
+        while rest.view_of().find_index({ c => c == '\n' }) is .Some(end) {
+            let line = std.text.from_utf8_lossy(rest.view_of()[..end])
+            rest.consume(end + 1)
+            if !line.starts_with("chat ") { continue }
+            let note = std.json.decode<ChatNote>(line[5..]) ?? continue
+            let now = note.status ?? ""
+            let clip = if note.own { Option<stage.Clip>.None } else { reaction(known.lookup(note.id), now) }
+            known.insert(note.id.clone(), now)
+            if clip is .Some(c) { board.with_mutex { mut b => b.clip = .Some(c) } }
         }
     }
     board.with_mutex { mut b => b.quit = true }
