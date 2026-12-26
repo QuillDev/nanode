@@ -379,6 +379,11 @@ pub fn Rig.pose(mut r: Rig, clip: Clip, t: f64) -> Pose {
 fn Rig.still(mut r: Rig, clip: Clip, t: f64) -> Still {
     let at = r.loop_of(clip)
     for i in 0..r.turns.len() { r.turns[i] = Q {} }
+    // Not every spring sways, and the last frame may have left one turned by a drag.
+    for i in 0..r.springs.len() {
+        let node = r.springs[i].node
+        r.nodes[node].turn = r.springs[i].rest
+    }
     let a = r.stand(clip, t)
     if clip.gesture() { r.gesture(clip, a, t) } else { r.carry(clip, a, t) }
 
