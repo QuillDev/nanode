@@ -4,7 +4,7 @@ namespace live
 /// Where the queue is. build.sh puts yours here for the build.
 const ORIGIN: str = "https://render.example.org"
 
-pub struct Board { pub clip: Option<stage.Clip> = .None, pub quit: bool = false }
+pub struct Board { pub clip: Option<stage.Clip> = .None, pub quit: bool = false, pub talking: bool = false, pub voice: f64 = 0.0, pub thinking: bool = false }
 
 fn ask(origin: str, secret: str) -> Option<stage.Clip> needs { http.Client } {
     let sent = try {

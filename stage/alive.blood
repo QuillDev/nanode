@@ -9,6 +9,9 @@ pub struct Senses {
     /// How far along the screen she is.
     pub along: f64
     pub held: bool, pub clicked: bool
+    /// Whether her voice is playing, and how loud it is now, from 0 to 1.
+    pub talking: bool = false, pub voice: f64 = 0.0
+    pub thinking: bool = false
 }
 
 pub struct Alive {
@@ -20,12 +23,17 @@ pub struct Alive {
     turn: f64 = 0.0, nod: f64 = 0.0, eye_turn: f64 = 0.0, eye_nod: f64 = 0.0
     mouse_x: f64 = 0.0, mouse_y: f64 = 0.0, moved: f64, glance_x: f64 = 0.0, glance_y: f64 = 0.0, next_glance: f64 = 0.0
     blink: f64
+    think: f64 = 0.0, talk: f64 = 0.0, mouth: f64 = 0.0, open: bool = false, vowel: u64 = 0, shaped: f64 = 0.0, vowels: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0]
     along: f64 = 0.0, speed: f64 = 0.0, swing: f64 = 0.0, swing_speed: f64 = 0.0, up: f64 = 0.0
     seed: u64
 }
 
 const REPLIES: [Clip; 3] = [.Peace, .Hop, .Twirl]
 const FIDGETS: [Clip; 3] = [.Turn, .Bend, .Twirl]
+/// The mouth shapes she talks with: aa, ih, ou, ee and oh.
+const VOWELS: [u64; 5] = [0, 7, 8, 9, 10]
+/// How far each opens at its loudest. Rounded ones break when pushed as far as wide ones.
+const WIDEST: [f64; 5] = [1.3, 1.9, 1.0, 1.6, 1.15]
 /// Where she hangs from when picked up.
 const SCRUFF: V = V { y: 1.35 }
 
@@ -94,6 +102,9 @@ fn Alive.look(mut me: Alive, mut r: Rig, mut still: Still, s: Senses, now: f64, 
         yaw = me.glance_x
         pitch = me.glance_y
     }
+    // Thinking, she turns away a little and looks up past it, drifting slowly.
+    yaw += me.think * (0.24 + 0.05 * sin(now * 0.9) - yaw)
+    pitch += me.think * (-0.1 + 0.03 * sin(now * 0.6) - pitch)
     let care = match me.clip { .Idle | .Wave | .Peace | .Held => 1.0, .Hop => 0.6, _ => 0.0 }
     r.turns = still.turns.clone()
     let f = vec(0.0, 0.0, 1.0).turned(r.world("head"))
@@ -101,12 +112,12 @@ fn Alive.look(mut me: Alive, mut r: Rig, mut still: Still, s: Senses, now: f64, 
     let nod = care * within(pitch - 0.07 - std.f64.atan2(-f.y, std.f64.hypot(f.x, f.z)), 0.45)
     me.turn = ease(me.turn, turn * 0.8, 6.0, dt)
     me.nod = ease(me.nod, nod * 0.8, 6.0, dt)
-    me.eye_turn = ease(me.eye_turn, within(turn - me.turn, 0.2), 25.0, dt)
-    me.eye_nod = ease(me.eye_nod, within(nod - me.nod, 0.13), 25.0, dt)
+    me.eye_turn = ease(me.eye_turn, within(turn - me.turn, 0.2) * (1.0 - me.think) + 0.26 * care * me.think, 25.0, dt)
+    me.eye_nod = ease(me.eye_nod, within(nod - me.nod, 0.13) * (1.0 - me.think) - 0.24 * care * me.think, 25.0, dt)
     for name in ["neck", "head"] {
         let share = pick(name == "neck", 0.38, 0.62)
         let i = r.bone(name)
-        still.turns[i] = about_y(me.turn * share).mul(about_x(me.nod * share)).mul(still.turns[i])
+        still.turns[i] = about_z(-0.2 * care * me.think * share).mul(about_y(me.turn * share)).mul(about_x(me.nod * share)).mul(still.turns[i])
     }
     for side in SIDES {
         let i = r.bone("${side}Eye")
@@ -144,6 +155,32 @@ fn Alive.lids(mut me: Alive, mut still: Still, now: f64) {
     still.face[11] = still.face[11] * (1.0 - lid)
 }
 
+/// Eases into talking and thinking. Talking wins, so she never thinks with a moving mouth.
+fn Alive.feel(mut me: Alive, s: Senses, dt: f64) {
+    me.talk = ease(me.talk, pick(s.talking, 1.0, 0.0), 14.0, dt)
+    me.think = ease(me.think, pick(s.thinking && !s.talking && !s.held, 1.0, 0.0), 5.0, dt)
+    let goal = pick(s.talking, min(1.0, s.voice), 0.0)
+    me.mouth = ease(me.mouth, goal, pick(goal > me.mouth, 38.0, 24.0), dt)
+    // Each new syllable gets another shape, and so does a long stretch without a pause.
+    me.shaped += dt
+    if me.open && me.mouth < 0.3 { me.open = false }
+    if me.mouth > 0.4 && (!me.open || me.shaped > 0.16) {
+        me.open = true
+        me.shaped = 0.0
+        me.vowel = (me.vowel + 1 + (me.chance() * 4.0).to_u64()) % VOWELS.len()
+    }
+    for i in 0..VOWELS.len() { me.vowels[i] = ease(me.vowels[i], pick(i == me.vowel, 1.0, 0.0), 30.0, dt) }
+}
+
+fn Alive.express(me: Alive, mut still: Still) {
+    let rest = (1.0 - 0.75 * me.talk) * (1.0 - 0.9 * me.think)
+    for i in [2u64, 6] { still.face[i] = still.face[i] * rest }
+    for i in [11u64, 21] { still.face[i] = still.face[i] * (1.0 - me.think) }
+    for i in 0..VOWELS.len() { still.face[VOWELS[i]] = me.mouth * me.vowels[i] * WIDEST[i] }
+    still.face[8] = still.face[8] + 0.6 * me.think
+    still.face[25] = max(still.face[25], me.think)
+}
+
 /// Draws her as she is now, with nothing behind her.
 pub fn Avatar.live(mut a: Avatar, mut card: Card, mut me: Alive, now: f64, s: Senses) needs { Native } fails { Error } {
     let dt = min(0.1, max(0.001, now - me.last))
@@ -154,7 +191,9 @@ pub fn Avatar.live(mut a: Avatar, mut card: Card, mut me: Alive, now: f64, s: Se
     if k < 1.0 { still = a.rig.mix(me.from, still, k) }
     me.shown = still.clone()
     me.angle = me.from_angle + (me.clip.angle() * PI / 180.0 - me.from_angle) * k
+    me.feel(s, dt)
     me.look(mut a.rig, mut still, s, now, dt)
+    me.express(mut still)
     me.dangle(a.rig, mut still, s, dt)
     me.lids(mut still, now)
     let pose = a.rig.finish(still)

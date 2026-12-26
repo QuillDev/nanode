@@ -1,6 +1,6 @@
 /// Her run by the Nako app as a module's client part, in the folder with `model.vrm`. She says `click` when clicked and `at X Y` with her picture's corner in
 /// points whenever that changes, so what the app shows beside her keeps up with a drag. She moves when the app says a chat
-/// finished, failed or needs the owner, and closes when her input does.
+/// finished, failed or needs the owner, thinks while her own chat works, moves her mouth with the app's voice, and closes when her input does.
 namespace live
 
 @derive(std.Json)
@@ -21,6 +21,7 @@ fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
     let held = std.bytes.Bytes.new()
     let rest = std.bytes.Bytes.new()
     let known: Map<str, str> = Map.new()
+    let mine = ""
     loop {
         held.clear()
         if (std.sys.Stdio.read_in(mut held) ?? 0) == 0 { break }
@@ -28,9 +29,20 @@ fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
         while rest.view_of().find_index({ c => c == '\n' }) is .Some(end) {
             let line = std.text.from_utf8_lossy(rest.view_of()[..end])
             rest.consume(end + 1)
+            if line.trim() == "quiet" { board.with_mutex { mut b => b.talking = false }; continue }
+            if line.starts_with("say ") {
+                let loud = std.num.parse_i64(line[4..].trim()) ?? continue
+                board.with_mutex { mut b => b.talking = true; b.voice = loud.to_f64() / 100.0 }
+                continue
+            }
             if !line.starts_with("chat ") { continue }
             let note = std.json.decode<ChatNote>(line[5..]) ?? continue
             let now = note.status ?? ""
+            if note.own || note.id == mine {
+                mine = if note.own { note.id.clone() } else { "" }
+                let busy = note.own && now == "working"
+                board.with_mutex { mut b => b.thinking = busy }
+            }
             let clip = if note.own { Option<stage.Clip>.None } else { reaction(known.lookup(note.id), now) }
             known.insert(note.id.clone(), now)
             if clip is .Some(c) { board.with_mutex { mut b => b.clip = .Some(c) } }
@@ -65,7 +77,7 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
     let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
     let told: Option<(i64, i64)> = .None
     while f.listen() is .Some(senses) {
-        let (cue, quit) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit) }
+        let (cue, quit, talking, voice, thinking) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit, b.talking, b.voice, b.thinking) }
         if quit { return }
         if cue is .Some(clip) { me.ask(clip) }
         if senses.clicked {
@@ -79,7 +91,7 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
             std.sys.Stdio.write_out("at ${here.0} ${here.1}\n")?
         }
         // The click opens the chat, so she doesn't answer it with a move.
-        avatar.live(mut card, mut me, seconds(), stage.Senses { clicked: false, ..senses })?
+        avatar.live(mut card, mut me, seconds(), stage.Senses { clicked: false, talking: talking, voice: voice, thinking: thinking, ..senses })?
         card.read(mut pixels)?
         f.show(pixels)
     }

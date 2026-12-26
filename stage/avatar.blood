@@ -183,8 +183,8 @@ pub fn Avatar.new(mut card: Card, b: [u8]) -> Avatar needs { Native } fails { st
     Avatar { rig: move rig, words: move words, parts: move parts, shapes: move kept, stool: move stool, floor: floor }
 }
 
-/// The head's shapes that a clip can use.
-const FACE: [u64; 9] = [1, 2, 6, 11, 15, 18, 19, 21, 25]
+/// The head's shapes that she uses.
+const FACE: [u64; 14] = [0, 1, 2, 6, 7, 8, 9, 10, 11, 15, 18, 19, 21, 25]
 
 fn parts_of(parts: Vec<Part>, mesh: u64) -> Part {
     for p in parts { if p.mesh == mesh { return p } }
