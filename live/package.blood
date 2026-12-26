@@ -9,5 +9,8 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
-    ffi: Ffi {}
+    ffi: Ffi {
+        // The program's icon, made from nanode/icon/nanode.rc by build.sh.
+        windows: Link { libs: ["nanode_icon"], lib_dirs: ["icon"] }
+    }
 }

@@ -18,7 +18,7 @@ No model ships here. The app downloads the queue's once it is paired. You need B
 NANODE_ORIGIN=https://render.example.org ./build.sh
 ```
 
-This makes `target/nanode.exe` and `target/live.exe`, which takes the model file as its argument. Windows needs a Vulkan driver and the Visual C++ runtime.
+This makes `target/nanode.exe` and `target/Nako Live.exe`, which takes the model file as its argument. Windows needs a Vulkan driver and the Visual C++ runtime.
 
 ## Run the queue
 
