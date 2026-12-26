@@ -1,5 +1,5 @@
 /// Her run by the Nako app as a module's client part, in the folder with `model.vrm`. She says `click` when clicked and `at X Y` with her picture's corner in
-/// points when she has been put somewhere. She moves when the app says a chat
+/// points whenever that changes, so what the app shows beside her keeps up with a drag. She moves when the app says a chat
 /// finished, failed or needs the owner, and closes when her input does.
 namespace live
 
@@ -74,7 +74,7 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
             std.sys.Stdio.write_out("click\n")?
         }
         let here = f.place()
-        if !senses.held && told != .Some(here) {
+        if told != .Some(here) {
             told = .Some(here)
             std.sys.Stdio.write_out("at ${here.0} ${here.1}\n")?
         }
