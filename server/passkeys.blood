@@ -1,0 +1,116 @@
+/// The owner's passkeys, one-time setup links and signed-in browsers. Times are Unix seconds.
+namespace server
+
+pub const CEREMONY_TIME: i64 = 300
+pub const LINK_TIME: i64 = 86_400
+pub const SESSION_TIME: i64 = 2_592_000
+const MOST_CEREMONIES: u64 = 10_000
+
+const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS passkeys (id BLOB PRIMARY KEY, cose_key BLOB NOT NULL, sign_count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS setup_links (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+"""
+
+/// A refusal the page can show.
+pub struct Refused { pub why: str }
+fn refuse(why: str) -> Refused { Refused { why: why.clone() } }
+
+struct Ceremony { id: str, register: bool, setup: str, challenge: Vec<u8>, expires: i64 }
+/// Passkey prompts that are still open. A restart forgets them.
+pub struct Ceremonies { list: Vec<Ceremony> }
+pub struct Started { pub id: str, pub challenge: str }
+
+@derive(sql.Row)
+struct StoredKey { cose_key: Vec<u8>, sign_count: i64 }
+
+pub fn prepare() needs { sql.Db } fails { sql.Error } { sql.exec_script(SCHEMA)? }
+
+fn token(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { b64url(std.sys.Random.bytes(n)?) }
+
+fn Ceremonies.start(mut c: Ceremonies, register: bool, setup: str, now: i64) -> Started needs { std.sys.Random } fails { std.os.Errno } {
+    c.list.retain({ e => e.expires > now })
+    if c.list.len() >= MOST_CEREMONIES {
+        let oldest = c.list[0].id.clone()
+        c.list.retain({ e => e.id != oldest })
+    }
+    let id = token(16)?
+    let challenge = std.sys.Random.bytes(32)?
+    let out = Started { id: id.clone(), challenge: b64url(challenge) }
+    c.list.push(Ceremony { id: id, register: register, setup: setup.clone(), challenge: challenge, expires: now + CEREMONY_TIME })
+    out
+}
+
+/// Ends a ceremony. Each one can be answered once, and only by the kind of prompt that began it.
+fn Ceremonies.take(mut c: Ceremonies, id: str, register: bool, now: i64) -> Ceremony fails { Refused } {
+    let found: Option<Ceremony> = .None
+    for e in c.list { if e.id == id { found = .Some(e.clone()) } }
+    c.list.retain({ e => e.id != id })
+    let .Some(e) = found else { fail refuse("That took too long. Try again.") }
+    if e.register != register || e.expires <= now { fail refuse("That took too long. Try again.") }
+    e
+}
+
+/// Makes the secret part of a setup link. It works once.
+pub fn setup_link(now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let secret = token(32)?
+    let d = queue.digest(secret)
+    let until = now + LINK_TIME
+    let _ = sql"DELETE FROM setup_links WHERE expires <= $now".exec()?
+    let _ = sql"INSERT INTO setup_links (digest, expires) VALUES ($d, $until)".exec()?
+    secret
+}
+
+pub fn begin_register(mut c: Ceremonies, setup: str, now: i64) -> Started needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let d = queue.digest(setup)
+    if sql"SELECT count(*) FROM setup_links WHERE digest = $d AND expires > $now".scalar<i64>()? != 1 { fail refuse("That setup link expired or was already used.") }
+    c.start(true, setup, now)?
+}
+pub fn begin_login(mut c: Ceremonies, now: i64) -> Started needs { std.sys.Random } fails { std.os.Errno } { c.start(false, "", now)? }
+
+/// Saves a new passkey, uses up its setup link and signs the browser in. Returns the session's secret.
+pub fn register(mut c: Ceremonies, id: str, client_data: [u8], attestation: [u8], origin: str, host: str, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let e = c.take(id, true, now)?
+    let key = verify_registration(client_data, attestation, Expected { challenge: e.challenge.clone(), origin: origin.clone(), host: host.clone() })?
+    let session = token(32)?
+    let d = queue.digest(e.setup)
+    let which = sql.Val.Bytes(key.id.clone())
+    let cose = sql.Val.Bytes(key.cose_key.clone())
+    let count = key.sign_count.to_i64()
+    sql.tx_write { mut tx =>
+        if tx.exec(sql"DELETE FROM setup_links WHERE digest = $d AND expires > $now")? != 1 { fail refuse("That setup link expired or was already used.") }
+        let _ = tx.exec(sql"INSERT INTO passkeys (id, cose_key, sign_count) VALUES ($which, $cose, $count)")?
+        begin_session(tx, session, now)?
+    }?
+    session
+}
+
+/// Checks a passkey and signs the browser in. Returns the session's secret.
+pub fn login(mut c: Ceremonies, id: str, credential: [u8], given: Assertion, origin: str, host: str, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let e = c.take(id, false, now)?
+    let want = Expected { challenge: e.challenge.clone(), origin: origin.clone(), host: host.clone() }
+    let session = token(32)?
+    let which = sql.Val.Bytes(credential.to_vec())
+    sql.tx_write { mut tx =>
+        let .Some(key) = tx.query_opt<StoredKey>(sql"SELECT cose_key, sign_count FROM passkeys WHERE id = $which")? else { fail refuse("This passkey isn't registered here.") }
+        let count = verify_assertion(given, want, key.cose_key, key.sign_count)?.to_i64()
+        let _ = tx.exec(sql"UPDATE passkeys SET sign_count = $count WHERE id = $which")?
+        begin_session(tx, session, now)?
+    }?
+    session
+}
+
+fn begin_session(tx: sql.Tx, session: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    let d = queue.digest(session)
+    let until = now + SESSION_TIME
+    let _ = tx.exec(sql"DELETE FROM sessions WHERE expires <= $now")?
+    let _ = tx.exec(sql"INSERT INTO sessions (digest, expires) VALUES ($d, $until)")?
+}
+pub fn signed_in(session: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let d = queue.digest(session)
+    sql"SELECT count(*) FROM sessions WHERE digest = $d AND expires > $now".scalar<i64>()? == 1
+}
+pub fn sign_out(session: str) needs { sql.Db } fails { sql.Error } {
+    let d = queue.digest(session)
+    let _ = sql"DELETE FROM sessions WHERE digest = $d".exec()?
+}

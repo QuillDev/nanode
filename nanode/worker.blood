@@ -1,0 +1,177 @@
+/// Pairs with the queue, takes its jobs one at a time and sends back what it drew.
+namespace nanode
+
+const SIDE: u64 = 1000
+const MOST_MODEL: u64 = 67_108_864
+const BEAT: u64 = 15
+/// The queue takes a job back after 90 seconds without news.
+const LEASE: u64 = 80
+
+/// What the worker and the window tell each other.
+pub struct Board {
+    pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
+    pub title: str = "Connecting…", pub line: str = "", pub code: str = "",
+    pub busy: bool = false, pub paired: bool = false, pub picture: Vec<u8> = [], pub fresh: bool = false,
+}
+
+enum Trouble { Refused { code: u16 }, Offline, Drawing, Quit }
+
+@derive(std.Json)
+struct Hello { paired: bool, id: Option<str> }
+@derive(std.Json)
+struct Job { id: i64, clip: str, frame: Option<i64>, lease: str }
+
+struct Artist { card: stage.Card, avatar: stage.Avatar }
+struct Worker { origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
+
+fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
+fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+fn say(board: std.sync.Shared<std.sync.Mutex<Board>>, title: str, line: str = "", code: str = "") {
+    board.with_mutex { mut b => b.title = title.clone(); b.line = line.clone(); b.code = code.clone() }
+}
+
+fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "") -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
+    let r = http.ClientRequest.new(method, "${w.origin}/render/v1/$path")
+        .with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 120_000, idle_ms: 60_000 })
+        .with_max_response_bytes(MOST_MODEL)
+    let sent = try {
+        r = r.with_header("X-Render-Client", "1")?.with_header("Origin", w.origin)?.with_header("Sec-Fetch-Site", "same-origin")?
+        if w.secret != "" { r = r.with_header("Cookie", "__Host-nanode=${w.secret}")? }
+        if lease != "" { r = r.with_header("X-Lease", lease)? }
+        if gpu != "" { r = r.with_header("X-Render-GPU", gpu)? }
+        if body.len() > 0 { r = r.with_bytes_body(move body) }
+        http.Client.execute(r)?
+    } catch { _ => fail Trouble.Offline }
+    if sent.status != 200 { fail Trouble.Refused { code: sent.status } }
+    for c in sent.headers.get_all("Set-Cookie") {
+        if c.starts_with("__Host-nanode=") && c.len() >= 78 {
+            w.secret = c[14..78].clone()
+            pane.keep_secret(w.folder, w.secret)
+        }
+    }
+    sent.body.clone()
+}
+
+fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>) -> str {
+    board.with_mutex { mut b => if b.manual { "paused" } else if b.full { "fullscreen" } else { "" } }
+}
+fn quitting(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool { board.with_mutex { mut b => b.quit } }
+
+/// Waits while paused, and keeps the queue told. Fails when the job was lost meanwhile.
+fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    loop {
+        if quitting(board) { fail Trouble.Quit }
+        let why = stopped(board)
+        if seconds() >= w.beat && (lease != "" || why != "") {
+            w.beat = seconds() + BEAT
+            try {
+                let _ = w.ask(.Post, if why == "" { "busy" } else { why }, lease)?
+                w.renewed = seconds()
+            } catch {
+                Trouble.Refused { code } => fail Trouble.Refused { code: code },
+                _ => {}
+            }
+        }
+        if lease != "" && seconds() > w.renewed + LEASE { fail Trouble.Refused { code: 409 } }
+        if why == "" { return }
+        nap(250)
+    }
+}
+
+fn Worker.load(mut w: Worker) -> Artist needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    if w.model.len() == 0 { w.model = w.ask(.Get, "model.vrm")? }
+    try {
+        let card = stage.Card.open(SIDE.to_u32())?
+        let avatar = stage.Avatar.new(mut card, w.model.view_of())?
+        Artist { card: move card, avatar: move avatar }
+    } catch { _ => fail Trouble.Drawing }
+}
+
+fn Worker.draw(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut a: Artist, clip: stage.Clip, t: f64, mut pixels: Vec<u8>) needs { stage.Native } fails { Trouble } {
+    try { a.avatar.show(mut a.card, clip, t)?; a.card.read(mut pixels)? } catch { _ => fail Trouble.Drawing }
+    board.with_mutex { mut b => if !b.fresh { b.picture = pixels.clone(); b.fresh = true } }
+}
+
+fn Worker.render(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut a: Artist, job: Job) -> Vec<u8> needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    let clip = stage.Clip.named(job.clip) ?? fail Trouble.Drawing
+    let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4, 0)
+    if job.frame is .Some(at) {
+        w.ready(board, job.lease)?
+        w.draw(board, mut a, clip, at.to_f64() / clip.frames().to_f64(), mut pixels)?
+        return image.png_encode(image.Image { w: SIDE.to_u32(), h: SIDE.to_u32(), pixels: move pixels }) ?? fail Trouble.Drawing
+    }
+    let count = (clip.seconds() * 24.0).to_u64()
+    let video = stage.Video.open(SIDE) ?? fail Trouble.Drawing
+    for i in 0..count {
+        w.ready(board, job.lease)?
+        w.draw(board, mut a, clip, i.to_f64() / count.to_f64(), mut pixels)?
+        let added: Option<()> = try video.add(pixels)
+        if added is .None { fail Trouble.Drawing }
+        board.with_mutex { mut b => b.line = "Frame ${i + 1} of $count" }
+    }
+    video.finish() ?? fail Trouble.Drawing
+}
+
+fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut a: Artist, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    w.renewed = seconds()
+    w.beat = seconds() + BEAT
+    board.with_mutex { mut b => b.busy = true; b.title = "Rendering ${job.clip}"; b.line = "" }
+    defer board.with_mutex { mut b => b.busy = false }
+    let made = try { w.render(board, mut a, job)? } catch {
+        Trouble.Drawing => {
+            let _: Option<Vec<u8>> = try w.ask(.Post, "fail", job.lease)
+            fail Trouble.Drawing
+        }
+        e => fail e,
+    }
+    let tries: u64 = 0
+    loop {
+        w.ready(board, job.lease)?
+        try { let _ = w.ask(.Post, "finish", job.lease, made.clone(), a.card.name)?; return } catch {
+            Trouble.Refused { code } => if code < 500 || tries >= 3 { fail Trouble.Refused { code: code } },
+            e => if tries >= 3 { fail e },
+        }
+        tries += 1
+        nap(2500)
+    }
+}
+
+/// Runs until the window asks it to quit.
+pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), model: [], beat: 0, renewed: 0 }
+    // Empty until the model has loaded.
+    let artists: Vec<Artist> = []
+    let paired = false
+    while !quitting(board) {
+        try {
+            if !paired {
+                let h = std.json.decode_bytes<Hello>(w.ask(.Post, "hello")?.view_of()) ?? fail Trouble.Offline
+                if !h.paired {
+                    say(board, "Pair this PC", "Enter this ID on the nanode site", h.id ?? "")
+                    wait(board, 4)
+                    continue
+                }
+                paired = true
+                board.with_mutex { mut b => b.paired = true }
+            }
+            w.ready(board, "")?
+            if artists.len() == 0 {
+                say(board, "Loading model…")
+                artists.push(w.load()?)
+            }
+            say(board, "Ready", "You can close this window")
+            let given = std.json.decode_bytes<Option<Job>>(w.ask(.Post, "next")?.view_of()) ?? fail Trouble.Offline
+            if given is .Some(job) { w.take(board, mut artists[0], job)? }
+        } catch {
+            Trouble.Quit => return,
+            Trouble.Refused { code: 409 } => {}
+            Trouble.Refused { code: 403 } => { paired = false; board.with_mutex { mut b => b.paired = false } }
+            Trouble.Refused { code: 429 } => { say(board, "Queue busy", "Trying again soon"); wait(board, 30) }
+            // The graphics card may have been reset, so start over with it.
+            Trouble.Drawing => { artists.clear(); say(board, "Couldn't render", "Trying again soon"); wait(board, 30) }
+            _ => { say(board, "Offline", "Reconnecting…"); wait(board, 5) }
+        }
+    }
+}
+fn wait(board: std.sync.Shared<std.sync.Mutex<Board>>, s: u64) needs { std.sys.Clock } { for _ in 0..s * 4 { if quitting(board) { return }; nap(250) } }

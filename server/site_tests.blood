@@ -1,0 +1,43 @@
+namespace server
+
+const PAGE_ORIGIN: str = "https://render.example.org"
+
+fn ask(path: str, cookie: str, origin: str) -> http.TestReq {
+    http.TestReq.post(path).host("render.example.org").header("Origin", origin).header("Cookie", cookie)
+        .header("X-Render-Client", "1").header("Sec-Fetch-Site", "same-origin").body_text("")
+}
+
+test "strangers can't pair, unpair, look or take work" {
+    let live = std.sync.Shared.new_mutex(Live.new())
+    defer std.sync.Shared.release_mutex(move live)
+    let files = Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: [1, 2, 3] }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory } {
+        queue.prepare()?
+        prepare()?
+        provide { Web(files, live) } {
+            let web = http.TestServer.new()?
+            let pc = queue.hello("", now())?
+            let mine = "__Host-nanode=${pc.secret}"
+            let _ = queue.add("hop", .None)?
+            let claim = "{\"id\":\"${pc.id}\"}"
+            assert web.call(ask("/api/pair", "", PAGE_ORIGIN).body_text(claim)).status == 401
+            assert web.call(ask("/api/unpair", "", PAGE_ORIGIN).body_text("{}")).status == 401
+            assert web.call(http.TestReq.get("/api/state").host("render.example.org")).status == 401
+            assert web.call(ask("/render/v1/next", mine, PAGE_ORIGIN)).status == 403
+            queue.cue("wave", now())?
+            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).status == 403
+            assert !queue.approved(pc.secret)?
+
+            let session = "signed-in"
+            let d = queue.digest(session)
+            let _ = sql"INSERT INTO sessions (digest, expires) VALUES ($d, 9999999999)".exec()?
+            let owner = "__Host-session=$session"
+            assert web.call(ask("/api/pair", owner, "https://evil.example.org").body_text(claim)).status == 403
+            assert !queue.approved(pc.secret)?
+            assert web.call(ask("/api/pair", owner, PAGE_ORIGIN).body_text(claim)).status == 200
+            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).body_text()? == "\"wave\""
+            let job = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN))
+            assert job.status == 200 && job.body_text()?.contains("\"clip\":\"hop\"")
+        }
+    }
+}

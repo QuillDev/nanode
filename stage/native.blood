@@ -1,0 +1,116 @@
+/// The system calls Vulkan needs: finding its library, C memory, and calling a function by address.
+namespace stage
+
+pub shareable extern service Native {
+    @target(os: "windows") fn load_library(name: std.ffi.CStr, file: u64, flags: u32) -> u64 = "LoadLibraryExA";
+    @target(os: "windows") fn get_proc_address(library: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os: "linux") fn dlopen(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    @target(os: "linux") fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn put_bytes(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
+    fn put_words(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
+    fn put_longs(to: u64, @ptr from: [u64], n: u64) -> u64 = "memcpy";
+    fn get_bytes(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    fn get_words(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
+    fn get_longs(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
+    @indirect fn find(f: u64, owner: u64, name: std.ffi.CStr) -> u64;
+    @indirect fn reach(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64, m: u64) -> u64;
+    @indirect fn invoke(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64, m: u64) -> i32;
+}
+
+/// Calls a C function. On 64-bit Windows and Linux every integer and pointer argument takes one 64-bit
+/// slot and the caller cleans up, so spare arguments are ignored and one signature fits them all.
+fn call(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> i32 needs { Native } {
+    Native.invoke(f, a, b, c, d, e, g, h, i, j, k, l, m)
+}
+
+/// The same, for a function that returns a pointer, a handle or another 64-bit value.
+fn ask(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> u64 needs { Native } {
+    Native.reach(f, a, b, c, d, e, g, h, i, j, k, l, m)
+}
+
+/// Finds Vulkan's first function, or 0 when this computer has no Vulkan.
+fn vulkan() -> u64 needs { Native } {
+    if std.os.target() is .Windows {
+        // System32 only, never the current folder.
+        let library = Native.load_library(c"vulkan-1.dll", 0, 0x800)
+        if library == 0 { 0 } else { Native.get_proc_address(library, c"vkGetInstanceProcAddr") }
+    } else if std.os.target() is .Linux {
+        let library = Native.dlopen(c"libvulkan.so.1", 2)
+        if library == 0 { 0 } else { Native.dlsym(library, c"vkGetInstanceProcAddr") }
+    } else { 0 }
+}
+
+fn peek32(at: u64) -> u32 needs { Native } {
+    let v: [u32; 1] = [0]
+    let _ = Native.get_words(mut v, at, 4)
+    v[0]
+}
+fn peek64(at: u64) -> u64 needs { Native } {
+    let v: [u64; 1] = [0]
+    let _ = Native.get_longs(mut v, at, 8)
+    v[0]
+}
+
+/// Memory at a fixed address for C structs. Fields go in one by one and align to their size, as in C.
+struct Zone { base: u64, used: u64, size: u64 }
+
+fn Zone.new(size: u64) -> Zone needs { Native } fails { Error } {
+    let base = Native.calloc(size, 1)
+    if base == 0 { fail .Card }
+    Zone { base: base, used: 0, size: size }
+}
+fn Zone.clear(mut z: Zone) { z.used = 0 }
+/// Lines up to `n` bytes and returns the address the next field gets.
+fn Zone.align(mut z: Zone, n: u64) -> u64 {
+    z.used = (z.used + n - 1) / n * n
+    z.base + z.used
+}
+fn Zone.u32(mut z: Zone, v: u32) needs { Native } {
+    let at = z.align(4)
+    assert z.used + 4 <= z.size
+    let one: [u32; 1] = [v]
+    let _ = Native.put_words(at, one, 4)
+    z.used += 4
+}
+fn Zone.u64(mut z: Zone, v: u64) needs { Native } {
+    let at = z.align(8)
+    assert z.used + 8 <= z.size
+    let one: [u64; 1] = [v]
+    let _ = Native.put_longs(at, one, 8)
+    z.used += 8
+}
+fn Zone.f32(mut z: Zone, v: f64) needs { Native } { z.u32(bits(v)) }
+/// Several 32-bit fields in a row.
+fn Zone.many(mut z: Zone, list: [u32]) -> u64 needs { Native } {
+    let at = z.align(8)
+    for v in list { z.u32(v) }
+    at
+}
+/// UTF-16 text with its ending zero, as Windows takes it.
+fn Zone.text(mut z: Zone, s: str) -> u64 needs { Native } {
+    let units = std.utf16.utf8_to_utf16(s)
+    units.push(0)
+    if units.len() % 2 == 1 { units.push(0) }
+    let at = z.align(8)
+    for i in 0..units.len() / 2 { z.u32(units[i * 2].to_u32() + units[i * 2 + 1].to_u32() * 65_536) }
+    at
+}
+/// Several addresses or handles in a row.
+fn Zone.list(mut z: Zone, list: [u64]) -> u64 needs { Native } {
+    let at = z.align(8)
+    for v in list { z.u64(v) }
+    at
+}
+/// Starts a Vulkan struct with its type and no extension.
+fn Zone.start(mut z: Zone, kind: u32) -> u64 needs { Native } {
+    let at = z.align(8)
+    z.u32(kind)
+    z.u64(0)
+    at
+}
+fn Zone.zeros(mut z: Zone, n: u64) -> u64 needs { Native } {
+    let at = z.align(8)
+    for _ in 0..(n + 7) / 8 { z.u64(0) }
+    at
+}

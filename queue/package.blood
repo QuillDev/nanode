@@ -1,0 +1,9 @@
+/// The private render queue: pairing, jobs and finished renders.
+Package {
+    name: "queue"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

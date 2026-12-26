@@ -1,0 +1,16 @@
+/// A window with the avatar moving in it.
+Package {
+    name: "live"
+    version: "0.1.0"
+    entry: "live.main"
+    deps: [
+        Dep { name: "stage", allow_ffi: true }
+        Dep { name: "pane", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {
+        // The program's icon, made from nanode/icon/nanode.rc by build.sh.
+        windows: Link { libs: ["nanode_icon"], lib_dirs: ["icon"] }
+    }
+}

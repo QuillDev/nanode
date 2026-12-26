@@ -1,0 +1,29 @@
+/// Draws the avatar on the graphics card.
+namespace stage
+
+@derive(Show)
+pub enum Error { Card, Frame, Video }
+
+fn word(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65_536 + b[at + 3].to_u64() * 16_777_216
+}
+
+/// `stage MODEL CLIP FRAME OUT.png`
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
+    provide { std.Unsafe } { provide { Native } { still()? } }
+}
+
+fn still() needs { std.sys.Host, Native } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
+    let args = std.os.args()
+    if args.len() != 4 { fail .Frame }
+    let .Some(clip) = Clip.named(args[1]) else { fail .Frame }
+    let side: u32 = 1000
+    let card = Card.open(side)?
+    std.sys.Stdio.write_out("${card.name}\n")?
+    let model = std.sys.Fs.read(args[0])?
+    let avatar = Avatar.new(mut card, model.view_of())?
+    avatar.show(mut card, clip, std.num.parse_u64(args[2])?.to_f64() / clip.frames().to_f64())?
+    let pixels: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4, 0)
+    card.read(mut pixels)?
+    std.sys.Fs.write(args[3], image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
+}

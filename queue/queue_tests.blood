@@ -1,0 +1,68 @@
+namespace queue
+
+/// The status a refused request gets, or 200.
+fn next_code(secret: str, now: i64) -> u16 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    try { let _ = next(secret, now)?; 200 } catch { Refused { code } => code, _ => ? }
+}
+fn beat_code(secret: str, lease: str, now: i64) -> u16 needs { sql.Db } fails { sql.Error } {
+    try { beat(secret, .Busy, lease, now)?; 200 } catch { Refused { code } => code, _ => ? }
+}
+
+test "only the approved computer gets work, and revoking it returns the job" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let one = hello("", 1000)?
+        let two = hello("", 1000)?
+        let _ = add("twirl", .None)?
+        assert !approved(one.secret)?
+        assert next_code(one.secret, 1000)? == 403
+        assert approve(one.id, 1001)?
+        assert !approve(two.id, 1001)?
+        assert next_code(two.secret, 1002)? == 403
+        let .Some(job) = next(one.secret, 1002)? else { assert false; return }
+        assert next(one.secret, 1003)? is .None
+        revoke()?
+        assert beat_code(one.secret, job.lease, 1004)? == 403
+        let new = hello("", 1005)?
+        assert approve(new.id, 1005)?
+        let .Some(again) = next(new.secret, 1006)? else { assert false; return }
+        assert again.id == job.id && again.lease != job.lease
+    }
+}
+
+test "a pairing ID expires on time, however often it is asked for" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let pc = hello("", 1000)?
+        assert hello(pc.secret, 1599)?.id == pc.id
+        assert !approve(pc.id, 1600)?
+        assert hello(pc.secret, 1600)?.id != pc.id
+    }
+}
+
+test "a lease that ran out can't deliver, and the third loss fails the job" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let pc = hello("", 0)?
+        assert approve(pc.id, 1)?
+        let _ = add("hop", .None)?
+        for i in 0..3i64 {
+            let .Some(job) = next(pc.secret, i * 100)? else { assert false; return }
+            assert beat_code(pc.secret, job.lease, i * 100 + LEASE_TIME)? == 409
+        }
+        assert next(pc.secret, 300)? is .None
+        assert sql"SELECT count(*) FROM jobs WHERE status = 'failed'".scalar<i64>()? == 1
+    }
+}
+
+test "a move is made once, the newest wins, and a late one is dropped" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        cue("hop", 1000)?
+        cue("wave", 1001)?
+        assert take_cue(1002)? == .Some("wave")
+        assert take_cue(1002)? is .None
+        cue("hop", 1000)?
+        assert take_cue(1000 + CUE_TIME + 1)? is .None
+    }
+}

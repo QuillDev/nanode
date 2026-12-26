@@ -1,0 +1,230 @@
+/// The renderer's API under /render/v1 and the owner's page under /.
+namespace server
+
+const HOLD: i64 = 8
+const MOST_RENDER: u64 = 16_777_216
+const MOST_JSON: u64 = 16_384
+const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+@derive(Copy, Eq)
+enum Route {
+    Hello, Next, Busy, Paused, Fullscreen, Finish, Fail, Model, Cue,
+    Page, Script, Icon,
+    LoginOptions, Login, RegisterOptions, Register, Logout, State, Result, Pair, Unpair,
+}
+const ROUTES: [(http.Method, str, Route); 21] = [
+    (.Post, "/render/v1/hello", .Hello),
+    (.Post, "/render/v1/next", .Next),
+    (.Post, "/render/v1/busy", .Busy),
+    (.Post, "/render/v1/paused", .Paused),
+    (.Post, "/render/v1/fullscreen", .Fullscreen),
+    (.Post, "/render/v1/finish", .Finish),
+    (.Post, "/render/v1/fail", .Fail),
+    (.Get, "/render/v1/model.vrm", .Model),
+    (.Post, "/api/cue", .Cue),
+    (.Get, "/", .Page),
+    (.Get, "/site.js", .Script),
+    (.Get, "/icon.png", .Icon),
+    (.Post, "/api/login/options", .LoginOptions),
+    (.Post, "/api/login", .Login),
+    (.Post, "/api/register/options", .RegisterOptions),
+    (.Post, "/api/register", .Register),
+    (.Post, "/api/logout", .Logout),
+    (.Get, "/api/state", .State),
+    (.Get, "/api/result/{id}", .Result),
+    (.Post, "/api/pair", .Pair),
+    (.Post, "/api/unpair", .Unpair),
+]
+fn Route.renders(r: Route) -> bool { r is .Hello | .Next | .Busy | .Paused | .Fullscreen | .Finish | .Fail | .Model | .Cue }
+fn Route.owner(r: Route) -> bool { r is .State | .Result | .Pair | .Unpair }
+fn Route.limit(r: Route) -> u64 { if r == .Finish { MOST_RENDER } else if r.renders() { 0 } else { MOST_JSON } }
+
+pub struct Files { pub origin: str, pub host: str, pub page: str, pub script: str, pub icon: Vec<u8>, pub model: Vec<u8> }
+/// A renderer waiting for work.
+struct Held { request: u64, secret: str, until: i64 }
+pub struct Live { ceremonies: Ceremonies, held: Vec<Held> }
+pub fn Live.new() -> Live { Live { ceremonies: Ceremonies { list: [] }, held: [] } }
+
+fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+fn cookie(req: http.Request, name: str) -> str { http.Cookie.get(req.header("Cookie") ?? "", name) ?? "" }
+fn with_cookie(move r: http.Response, name: str, value: str, seconds: i64) -> http.Response {
+    r.with_added_header("Set-Cookie", http.Cookie.format(name, value, http.CookieOptions { same_site: .Strict, max_age: .Some(seconds.to_u64()) }) ?? "")
+}
+fn plain(code: u16) -> http.Response { http.Response.text(code, "null").with_content_type("application/json") }
+
+@derive(std.Json)
+struct Problem { error: str }
+@derive(std.Json)
+struct Paired { paired: bool }
+@derive(std.Json)
+struct Unpaired { paired: bool, id: str }
+@derive(std.Json)
+struct Site { id: str, name: str }
+@derive(std.Json)
+struct User { id: str, name: str, displayName: str }
+@derive(std.Json)
+struct Algorithm { type: str, alg: i64 }
+@derive(std.Json)
+struct Selection { residentKey: str, userVerification: str }
+@derive(std.Json)
+struct NewKey { challenge: str, rp: Site, user: User, pubKeyCredParams: Vec<Algorithm>, authenticatorSelection: Selection, attestation: str, timeout: i64 }
+@derive(std.Json)
+struct OldKey { challenge: str, rpId: str, userVerification: str, timeout: i64 }
+@derive(std.Json)
+struct Prompt<T> { id: str, publicKey: T }
+
+/// Refuses a request on its head alone, or lets its body be read.
+fn check(route: Route, req: http.Request, files: Files) -> u16 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if req.header("Host") != .Some(files.host.clone()) { return 403 }
+    if route.renders() && (req.header("X-Render-Client") != .Some("1") || req.header("Sec-Fetch-Site") != .Some("same-origin")) { return 403 }
+    if req.method() is .Post && req.header("Origin") != .Some(files.origin.clone()) { return 403 }
+    let size = std.num.parse_u64(req.header("Content-Length") ?? "0") ?? return 400
+    if req.header("Transfer-Encoding").is_some() || size > route.limit() { return 413 }
+    if route.owner() && !signed_in(cookie(req, "__Host-session"), now())? { return 401 }
+    if route.renders() && route != .Hello && !queue.approved(cookie(req, "__Host-nanode"))? { return 403 }
+    if route == .Finish && size == 0 { return 400 }
+    200
+}
+
+fn lease_of(req: http.Request) -> str fails { queue.Refused } {
+    let lease = req.header("X-Lease") ?? ""
+    if lease == "" { return "" }
+    for c in std.bytes.of_str(lease) { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { fail queue.Refused { code: 400 } } }
+    if lease.len() != 48 { fail queue.Refused { code: 400 } }
+    lease
+}
+fn gpu_of(req: http.Request) -> str {
+    let out = ""
+    for c in (req.header("X-Render-GPU") ?? "").chars() { if c >= ' ' && c <= '~' && out.len() < 96 { out.push_scalar(c) } }
+    out
+}
+
+fn render(route: Route, req: http.Request, files: Files) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno, queue.Refused } {
+    let secret = cookie(req, "__Host-nanode")
+    let lease = lease_of(req)?
+    match route {
+        .Hello => {
+            let h = queue.hello(secret, now())?
+            if h.paired { return http.Response.json(200, Paired { paired: true }) }
+            let out = http.Response.json(200, Unpaired { paired: false, id: h.id.clone() })
+            return if h.secret == "" { out } else { with_cookie(move out, "__Host-nanode", h.secret, 31_536_000) }
+        }
+        .Model => return http.Response.bytes(200, files.model.clone()).with_content_type("application/octet-stream"),
+        .Cue => return http.Response.json(200, queue.take_cue(now())?),
+        .Finish => queue.finish(secret, lease, req.body_bytes().to_vec(), gpu_of(req), now())?,
+        .Fail => queue.give_up(secret, lease, now())?,
+        .Paused => queue.beat(secret, .Paused, lease, now())?,
+        .Fullscreen => queue.beat(secret, .Fullscreen, lease, now())?,
+        _ => queue.beat(secret, .Busy, lease, now())?,
+    }
+    plain(200)
+}
+
+fn algorithm(n: i64) -> Algorithm { Algorithm { type: "public-key", alg: n } }
+
+fn page(route: Route, req: http.Request, files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    match route {
+        .Page => return http.Response.text(200, files.page.clone()).with_content_type("text/html; charset=utf-8").with_header("Content-Security-Policy", POLICY).with_header("Referrer-Policy", "no-referrer"),
+        .Script => return http.Response.text(200, files.script.clone()).with_content_type("text/javascript; charset=utf-8"),
+        .Icon => return http.Response.bytes(200, files.icon.clone()).with_content_type("image/png"),
+        .State => return http.Response.json(200, queue.overview(now())?),
+        .Result => {
+            let id = std.num.parse_i64(req.param(0) ?? "") ?? return plain(404)
+            let made = queue.result(id)? ?? return plain(404)
+            return http.Response.bytes(200, made.result.clone()).with_content_type(if made.frame is .None { "video/mp4" } else { "image/png" })
+        }
+        _ => {}
+    }
+    let session = cookie(req, "__Host-session")
+    let body = std.json.decode_bytes<std.json.Value>(req.body_bytes()) ?? fail refuse("That request wasn't valid.")
+    let id = text_field(body, "id")
+    let answer = body.get("credential") ?? std.json.Value.Null
+    match route {
+        .RegisterOptions => {
+            let s = live.with_mutex({ mut l => begin_register(mut l.ceremonies, text_field(body, "setup"), now())? })
+            http.Response.json(200, Prompt<NewKey> { id: s.id.clone(), publicKey: NewKey {
+                challenge: s.challenge.clone(), rp: Site { id: host_name(files.host), name: "nanode" },
+                user: User { id: b64url(b"nanode-owner"), name: "nanode", displayName: "nanode" },
+                pubKeyCredParams: [algorithm(-7), algorithm(-257)],
+                authenticatorSelection: Selection { residentKey: "required", userVerification: "required" }, attestation: "none", timeout: CEREMONY_TIME * 1000,
+            } })
+        }
+        .LoginOptions => {
+            let s = live.with_mutex({ mut l => begin_login(mut l.ceremonies, now())? })
+            http.Response.json(200, Prompt<OldKey> { id: s.id.clone(), publicKey: OldKey { challenge: s.challenge.clone(), rpId: host_name(files.host), userVerification: "required", timeout: CEREMONY_TIME * 1000 } })
+        }
+        .Register => {
+            let client = unb64url(text_field(answer, "clientDataJSON"))?
+            let attestation = unb64url(text_field(answer, "attestationObject"))?
+            let new = live.with_mutex({ mut l => register(mut l.ceremonies, id, client, attestation, files.origin, host_name(files.host), now())? })
+            with_cookie(plain(200), "__Host-session", new, SESSION_TIME)
+        }
+        .Login => {
+            let credential = unb64url(text_field(answer, "id"))?
+            let given = Assertion { client_data: unb64url(text_field(answer, "clientDataJSON"))?, auth_data: unb64url(text_field(answer, "authenticatorData"))?, signature: unb64url(text_field(answer, "signature"))? }
+            let new = live.with_mutex({ mut l => login(mut l.ceremonies, id, credential, given, files.origin, host_name(files.host), now())? })
+            with_cookie(plain(200), "__Host-session", new, SESSION_TIME)
+        }
+        .Logout => { sign_out(session)?; with_cookie(plain(200), "__Host-session", "", 0) }
+        .Unpair => { queue.revoke()?; plain(200) }
+        _ => {
+            if !queue.approve(std.text.ascii_upper_str(std.text.trim(id)), now())? { fail refuse("No active request for that ID. Check the PC.") }
+            plain(200)
+        }
+    }
+}
+
+/// The host without its port, which is what a passkey belongs to.
+fn host_name(host: str) -> str { host.split(":")[0].clone() }
+
+pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.Exchange needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..ROUTES.len() { b.add_with_plan(ROUTES[i].0, ROUTES[i].1, i.to_u32(), .Buffer { max_bytes: .Some(ROUTES[i].2.limit()) })? }
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.match_status != 200 { return .Reply(plain(404)) }
+        let code = try { check(ROUTES[meta.route_id.to_u64()].2, req, files)? } catch { _ => 500 }
+        if code == 200 { .Proceed } else { .Reply(plain(code)) }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200 { return .Reply(plain(404)) }
+        let route = ROUTES[meta.route_id.to_u64()].2
+        if route == .Next {
+            live.with_mutex { mut l => l.held.push(Held { request: meta.request_id, secret: cookie(req, "__Host-nanode"), until: now() + HOLD }) }
+            return .Pull { head: http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok() }
+        }
+        .Reply(try { if route.renders() { render(route, req, files)? } else { page(route, req, files, live)? } } catch {
+            queue.Refused { code } => plain(code),
+            Refused { why } => http.Response.json(400, Problem { error: why.clone() }),
+            _ => { std.sys.Stdio.eprintln("${ROUTES[meta.route_id.to_u64()].1} failed"); plain(500) }
+        })
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        head.headers.set("Cache-Control", "no-store") ?? ()
+        head.headers.set("X-Content-Type-Options", "nosniff") ?? ()
+    }
+
+    /// Asked again on every tick until there is work or the time is up. Other processes add jobs too, so this reads the database.
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let found: Option<Held> = live.with_mutex { mut l =>
+            let mine: Option<Held> = .None
+            for h in l.held { if h.request == meta.request_id { mine = .Some(h.clone()) } }
+            mine
+        }
+        let h = found ?? return .Abort
+        try {
+            // The 200 has already gone out, so an unpaired computer hears "no work" now and 403 when it asks again.
+            if !queue.approved(h.secret)? { out.push_str("null"); return .Done }
+            if !queue.waiting(now())? && now() < h.until { return .Wait }
+            out.push_str(std.json.encode(queue.next(h.secret, now())?))
+            .Done
+        } catch { _ => .Abort }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        live.with_mutex { mut l => l.held.retain({ h => h.request != meta.request_id }) }
+    }
+}

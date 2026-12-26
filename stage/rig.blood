@@ -1,0 +1,481 @@
+/// The avatar's skeleton, face and skirt. `Rig.pose` works out everything one frame needs.
+namespace stage
+
+const NONE: u64 = 0xffff_ffff
+
+struct Node { name: str, at: V, turn: Q, scale: V, parent: u64 = NONE }
+/// A humanoid bone, posed as if it rested unrotated, and what turns that into the model's own bone.
+struct Human { name: str, node: u64, parent: u64, rest: V, above: Q, own: Q }
+struct Spring { name: str, node: u64, rest: Q, axes: Q }
+struct Loop { clip: Clip, follow: Follow, hem: Vec<f64> }
+
+pub struct Rig {
+    nodes: Vec<Node>
+    order: Vec<u64>
+    joints: Vec<u64>
+    inverse: Vec<Place>
+    human: Vec<Human>
+    turns: Vec<Q>
+    hips: V
+    start: V
+    springs: Vec<Spring>
+    skirt: Skirt
+    loops: Vec<Loop>
+}
+
+/// One frame: a matrix per skin joint, the weight of each face shape, and the skirt's points and normals.
+pub struct Pose { bones: Vec<Place>, face: Vec<f64>, skirt: Vec<f64>, normals: Vec<f64>, left: Foot, right: Foot }
+
+fn float(b: [u8], at: u64) -> f64 { std.f32.from_bits(word(b, at).to_u32()).to_f64() }
+
+fn numbers(c: std.json.Cursor, key: str) -> Vec<f64> fails { std.json.Bad } {
+    let out: Vec<f64> = []
+    if c.opt_field(key)? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(x) { out.push(x.as_f64()?) }
+    }
+    out
+}
+
+/// Where an accessor's data starts in the file, and how many items it has.
+fn accessor(json: std.json.Cursor, i: u64, binary: u64) -> (u64, u64) fails { std.json.Bad } {
+    let a = json.field("accessors")?.index(i)?
+    let view = json.field("bufferViews")?.index(a.field("bufferView")?.as_u64()?)?
+    (binary + view.u64_or("byteOffset", 0)? + a.u64_or("byteOffset", 0)?, a.field("count")?.as_u64()?)
+}
+
+pub fn Rig.new(b: [u8]) -> Rig fails { std.json.Bad, Error } {
+    if b.len() < 28 || word(b, 0) != 0x4654_6c67 { fail .Frame }
+    let binary = 20 + word(b, 12) + 8
+    let json = std.json.Cursor.new(b[20..binary - 8])
+    let nodes: Vec<Node> = []
+    let parents: Vec<(u64, u64)> = []
+    let list = json.field("nodes")?
+    while list.next_elem()? is .Some(n) {
+        let t = numbers(n, "translation")?
+        let r = numbers(n, "rotation")?
+        let s = numbers(n, "scale")?
+        for child in numbers(n, "children")? { parents.push((child.to_u64(), nodes.len())) }
+        nodes.push(Node {
+            name: n.str_or("name", "")?,
+            at: if t.len() == 3 { vec(t[0], t[1], t[2]) } else { V {} },
+            turn: if r.len() == 4 { Q { x: r[0], y: r[1], z: r[2], w: r[3] } } else { Q {} },
+            scale: if s.len() == 3 { vec(s[0], s[1], s[2]) } else { vec(1.0, 1.0, 1.0) },
+        })
+    }
+    for p in parents { nodes[p.0].parent = p.1 }
+    // Parents first, so one pass places every node.
+    let order: Vec<u64> = [i for i in 0..nodes.len() if nodes[i].parent == NONE]
+    let next: u64 = 0
+    while next < order.len() {
+        let above = order[next]
+        for i in 0..nodes.len() { if nodes[i].parent == above { order.push(i) } }
+        next += 1
+    }
+    let world = settle(nodes, order)
+
+    let skin = json.field("skins")?.index(0)?
+    let joints: Vec<u64> = [x.to_u64() for x in numbers(skin, "joints")?]
+    let (at, count) = accessor(json, skin.field("inverseBindMatrices")?.as_u64()?, binary)?
+    if count != joints.len() { fail .Frame }
+    let inverse: Vec<Place> = []
+    for i in 0..count {
+        let m = at + i * 64
+        inverse.push(Place {
+            x: vec(float(b, m), float(b, m + 4), float(b, m + 8)),
+            y: vec(float(b, m + 16), float(b, m + 20), float(b, m + 24)),
+            z: vec(float(b, m + 32), float(b, m + 36), float(b, m + 40)),
+            at: vec(float(b, m + 48), float(b, m + 52), float(b, m + 56)),
+        })
+    }
+
+    let human: Vec<Human> = []
+    let bones = json.field("extensions")?.field("VRMC_vrm")?.field("humanoid")?.field("humanBones")?
+    while bones.next_field()? is .Some(f) {
+        let node = f.value.field("node")?.as_u64()?
+        human.push(Human {
+            name: std.text.from_utf8_lossy(f.key_raw),
+            node: node,
+            parent: NONE,
+            rest: world[node].at,
+            above: if nodes[node].parent == NONE { Q {} } else { turn_of(nodes, nodes[node].parent) },
+            own: nodes[node].turn,
+        })
+    }
+    for i in 0..human.len() {
+        let up = nodes[human[i].node].parent
+        while up != NONE && human[i].parent == NONE {
+            for k in 0..human.len() { if human[k].node == up { human[i].parent = k } }
+            up = nodes[up].parent
+        }
+        if human[i].parent != NONE { human[i].rest = world[human[i].node].at.sub(world[human[human[i].parent].node].at) }
+    }
+    let springs: Vec<Spring> = []
+    for i in 0..nodes.len() {
+        if nodes[i].name.starts_with("spring_") { springs.push(Spring { name: nodes[i].name.clone(), node: i, rest: nodes[i].turn, axes: turn_of(nodes, i) }) }
+    }
+    let skirt = Skirt.new(b, json, binary)?
+    let turns: Vec<Q> = Vec.filled(human.len(), Q {})
+    let rig = Rig {
+        nodes: move nodes, order: move order, joints: move joints, inverse: move inverse, human: move human, turns: move turns,
+        hips: V {}, start: V {}, springs: move springs, skirt: move skirt, loops: [],
+    }
+    rig.start = rig.human[rig.bone("hips")].rest
+    rig
+}
+
+fn settle(nodes: Vec<Node>, order: Vec<u64>) -> Vec<Place> {
+    let out: Vec<Place> = Vec.filled(nodes.len(), Place {})
+    for i in order {
+        let own = place(nodes[i].at, nodes[i].turn, nodes[i].scale)
+        out[i] = if nodes[i].parent == NONE { own } else { out[nodes[i].parent].mul(own) }
+    }
+    out
+}
+fn turn_of(nodes: Vec<Node>, node: u64) -> Q {
+    let q = nodes[node].turn
+    let up = nodes[node].parent
+    while up != NONE {
+        q = nodes[up].turn.mul(q)
+        up = nodes[up].parent
+    }
+    q
+}
+
+fn Rig.bone(r: Rig, name: str) -> u64 {
+    for i in 0..r.human.len() { if r.human[i].name == name { return i } }
+    assert false
+    0
+}
+fn Rig.set(mut r: Rig, name: str, x: f64, y: f64, z: f64) {
+    let i = r.bone(name)
+    r.turns[i] = angles(x, y, z)
+}
+fn Rig.put(mut r: Rig, name: str, q: Q) {
+    let i = r.bone(name)
+    r.turns[i] = q
+}
+fn Rig.turn(r: Rig, name: str) -> Q { r.turns[r.bone(name)] }
+/// Which way a bone, and everything above it, is turned.
+fn Rig.world(r: Rig, name: str) -> Q {
+    let i = r.bone(name)
+    let q = r.turns[i]
+    while r.human[i].parent != NONE {
+        i = r.human[i].parent
+        q = r.turns[i].mul(q)
+    }
+    q
+}
+fn Rig.above(r: Rig, name: str) -> Q { r.world(r.human[r.human[r.bone(name)].parent].name) }
+
+/// Bends one leg so the ankle lands on its goal. Returns how far the thigh is lifted.
+fn Rig.reach(mut r: Rig, side: str, goal: Foot) -> f64 {
+    let hips = r.turn("hips")
+    let top = r.hips.add(r.human[r.bone("${side}UpperLeg")].rest.turned(hips))
+    let b = r.human[r.bone("${side}LowerLeg")].rest
+    let c = r.human[r.bone("${side}Foot")].rest
+    let l = b.length()
+    let m = c.length()
+    let way = goal.at.sub(top)
+    let d = min(l + m - 0.00001, way.length())
+    way = way.unit()
+    let along = (l * l + d * d - m * m) / (2.0 * d)
+    let out = sqrt(max(0.0, l * l - along * along))
+    let guide = vec(0.0, 0.0, 1.0).turned(about_y(goal.knee))
+    guide = guide.add(way.times(-guide.dot(way))).unit()
+    let mid = way.times(along).add(guide.times(out))
+    let yaw = about_y(goal.yaw)
+    let thigh = arc(b.unit().turned(yaw), mid.unit()).mul(yaw)
+    let shin = arc(c.unit().turned(yaw), way.times(d).sub(mid).unit()).mul(yaw)
+    r.put("${side}UpperLeg", hips.back().mul(thigh))
+    r.put("${side}LowerLeg", thigh.back().mul(shin))
+    r.put("${side}Foot", shin.back().mul(yaw).mul(about_x(goal.pitch)))
+    let lifted = mid.turned(hips.back())
+    std.f64.atan2(lifted.z, -lifted.y)
+}
+
+fn Rig.stand(mut r: Rig, clip: Clip, t: f64) -> Act {
+    let a = act(clip, t)
+    r.hips = r.start.add(a.root)
+    r.set("hips", 0.0, a.yaw, a.roll)
+    a.left_leg = r.reach("left", a.left)
+    a.right_leg = r.reach("right", a.right)
+    a
+}
+
+const FINGERS: [str; 4] = ["Index", "Middle", "Ring", "Little"]
+const PARTS: [str; 3] = ["Proximal", "Intermediate", "Distal"]
+const SIDES: [str; 2] = ["left", "right"]
+
+fn Rig.gesture(mut r: Rig, clip: Clip, a: Act, t: f64) {
+    let hop = clip == .Hop
+    let peace = clip == .Peace
+    let sway = sin(t * TAU)
+    let accent = sin((t - 0.18) * TAU * 2.0)
+    r.set("spine", a.lean * 0.34, a.chest * 0.34, -a.roll * 0.71)
+    r.set("chest", a.lean * 0.66, a.chest * 0.66, a.tilt * 0.28 - a.roll * 0.54)
+    r.set("neck", -a.lean * 0.42 + a.nod * 0.3, a.look * 0.38, a.tilt * 0.26)
+    r.set("head", -a.lean * 0.58 + a.nod * 0.7, a.look * 0.62, a.tilt * 0.74)
+    for i in 0..2u64 {
+        let s = SIDES[i]
+        let sg = pick(i == 1, -1.0, 1.0)
+        let lift = pick(i == 1, 0.0, a.raise)
+        let angle = 65.3 - pick(hop, 79.0 + sg * 6.0, 46.0 + sg * accent * 11.0) * a.open - 6.0 * a.wind - 5.0 * a.raise
+        r.set("${s}Shoulder", 0.0, 0.0, sg * (-0.086 + 0.123 * a.open + 0.097 * lift))
+        let up = about_x(-0.089 + sg * 0.062 * sway + pick(hop, 0.23, sg * 0.2) * a.wind)
+            .mul(about_z(-sg * angle * PI / 180.0))
+            .mul(about_y(sg * (0.24 - 0.21 * a.open)))
+        let elbow = angles(
+            0.0,
+            -sg * (0.47 + 0.085 * sway - pick(hop, 0.068, 0.13 + 0.094 * sg * sway) * a.open),
+            sg * (0.019 + pick(hop, 0.58 + sg * 0.103, 0.097 + 0.113 * sg * sway) * a.open),
+        )
+        let wrist = angles(0.055 * sg, sg * (0.065 + 0.08 * sway), -sg * (0.101 + a.open * (0.138 + 0.163 * accent + 0.061 * sg * sway)))
+        if lift != 0.0 {
+            // Lead with the elbow, then roll the palm toward the viewer. The wrist swings a little farther
+            // than the forearm on each wave.
+            up = up.toward(angles(pick(peace, -1.19, -0.87), -0.048, pick(peace, -0.78, -0.67)), lift)
+            let fore = about_x(-(lift * (2.62 + pick(peace, 0.06, 0.0)) + 0.31))
+                .mul(about_z(-1.37 - lift * pick(peace, 0.271, 0.197) + a.wave * 0.165))
+                .mul(about_x(1.51 * lift))
+            elbow = elbow.toward(up.back().mul(fore), ramp(lift, 0.0, 0.31))
+            r.put("${s}UpperArm", up)
+            r.put("${s}LowerArm", elbow)
+            let fingers = vec(pick(peace, -0.186, a.wave * 0.414 + 0.065), 1.0, 0.017).unit()
+            let across = vec(0.0, 0.0, 1.0).cross(fingers).unit()
+            let palm = basis(fingers, across.cross(fingers), across)
+            wrist = wrist.toward(r.world("${s}LowerArm").back().mul(palm), ramp(lift, 0.31, 1.0))
+            if peace {
+                r.set("leftThumbMetacarpal", 0.316 * lift, 0.761 * lift, -0.831 * lift)
+                r.set("leftThumbProximal", 0.0, 0.898 * lift, 0.0)
+                r.set("leftThumbDistal", 0.0, 0.681 * lift, 0.0)
+            }
+        }
+        r.put("${s}UpperArm", up)
+        r.put("${s}LowerArm", elbow)
+        r.put("${s}Hand", wrist)
+        for j in 0..4u64 {
+            let f = j.to_f64()
+            let apart = if peace { if j == 0 { 0.252 } else if j == 1 { -0.224 } else if j == 2 { 0.0 } else { -0.035 } } else { (1.5 - f) * 0.133 }
+            let curl = (0.207 + 0.044 * f - a.open * 0.114) * (1.0 - lift) + pick(peace && j > 1, 1.025, 0.092) * lift
+            for k in 0..3u64 {
+                r.set(
+                    "${s}${FINGERS[j]}${PARTS[k]}",
+                    0.0,
+                    pick(k == 0, -sg * ((1.5 - f) * 0.062 * (1.0 - lift) + apart * lift), 0.0),
+                    -sg * curl * (if k == 0 { 1.0 } else if k == 1 { 1.231 } else { 0.749 }),
+                )
+            }
+        }
+    }
+}
+
+/// Turns a bone part of the way to pointing `local` along `way`.
+fn Rig.aim(mut r: Rig, name: str, local: V, way: V, t: f64) {
+    let own = r.turn(name)
+    let delta = arc(local.unit().turned(own), way.unit().turned(r.above(name).back()))
+    r.put(name, Q {}.toward(delta, t).mul(own))
+}
+
+fn Rig.carry(mut r: Rig, clip: Clip, a: Act, t: f64) {
+    let turn = clip == .Turn
+    let skip = clip == .Playful
+    let walk = clip == .Walk || skip
+    let slow = sin(TAU * t)
+    r.set("spine", a.lean * 0.32, a.chest * 0.36, 0.0)
+    if skip {
+        r.set("chest", a.lean * 0.53, a.chest * 0.64, -0.068 * sin(a.step - 0.46))
+        r.set("upperChest", a.lean * 0.15, 0.0, 0.011 * cos(a.step))
+        r.set("neck", -a.lean * 0.37, -0.22 * a.chest - 0.087 * a.look, 0.0)
+        r.set(
+            "head",
+            -a.lean * 0.51 + 0.029 * cos(2.0 * a.step - 0.94) - 0.058 * a.look,
+            -0.14 * a.chest - 0.213 * a.look + 0.082 * sin(TAU * t + 0.6),
+            0.048 * sin(a.step - 0.71) + 0.114 * a.look - 0.022 * cos(TAU * t),
+        )
+        for s in SIDES { r.set("${s}Eye", 0.0, -0.127 * a.glance + 0.03 * sin(t * TAU + 0.86), 0.0) }
+    } else {
+        r.set("chest", a.lean * 0.53, a.chest * 0.64, pick(walk, 0.031 * a.beat, 0.0))
+        r.set("upperChest", a.lean * 0.15, 0.0, 0.0)
+        r.set("neck", -a.lean * 0.37, pick(turn, 0.13 * slow, -a.chest * 0.35), 0.0)
+        r.set("head", -a.lean * 0.45 + 0.017 * slow, pick(turn, 0.151 * slow, -a.chest * 0.42), 0.015 * cos(TAU * t))
+    }
+    let rest = a.seat + a.dip
+    let forward = ramp(rest, 0.03, 0.68)
+    let inward = ramp(rest, 0.46, 0.96)
+    for i in 0..2u64 {
+        let s = SIDES[i]
+        let sg = pick(i == 1, -1.0, 1.0)
+        if skip {
+            let sweep = sg * cos(a.step - 0.33)
+            let lag = sg * cos(a.step - 0.67)
+            let light = a.accent * pick(i == 1, 0.24, 1.0)
+            let reach = (1.0 - sweep) * 0.5
+            r.set("${s}Shoulder", 0.0, -0.036 * cos(a.step - 0.3), -sg * (0.092 + 0.015 * sweep))
+            r.put("${s}UpperArm", about_x(0.174 * sweep - 0.131 - 0.046 * light * reach).mul(about_z(-sg * (66.6 + 0.3 * lag) * PI / 180.0)).mul(about_y(sg * 0.29)))
+            r.set("${s}LowerArm", 0.0, -sg * (0.563 - 0.135 * lag + 0.14 * light * reach), sg * (0.002 + 0.113 * ramp(abs(sweep), 0.88, 0.16)))
+            r.set("${s}Hand", sg * 0.066 * sin(a.step - 0.81), sg * (0.106 + 0.127 * lag), -sg * (0.1 + 0.04 * reach))
+        } else {
+            let swing = pick(walk, sg * cos(a.step - 0.2), 0.0)
+            let hand = a.seat * 0.468 + a.dip * 0.31 + 0.16 * sin(PI * rest)
+            r.set("${s}Shoulder", 0.0, 0.0, -sg * 5.0 * PI / 180.0)
+            r.put("${s}UpperArm", about_x(0.207 * swing - hand - 0.083).mul(about_z(-sg * (68.1 - 2.6 * forward) * PI / 180.0)).mul(about_y(sg * 0.24)))
+            r.set("${s}LowerArm", 0.0, -sg * (0.42 - 0.086 * swing), sg * 0.017)
+            r.set("${s}Hand", 0.0, sg * 0.015, -sg * 0.093)
+        }
+        if forward != 0.0 {
+            // Swing forward from the elbow and relax both hands over the lap.
+            let deep = a.seat * a.seat * a.seat
+            let wrist = "${s}Hand"
+            let local = r.human[r.bone(wrist)].rest
+            r.aim("${s}LowerArm", local, vec(-sg * 0.32 * inward, -0.55 - 0.4 * a.dip - 0.19 * deep - 0.042 * a.seat * (1.0 + sg) / 2.0, 0.92), forward)
+            r.aim(wrist, vec(sg, 0.0, 0.0), vec(-sg * 0.21 * inward, -0.49 - 0.17 * a.dip + 0.096 * deep, 0.89), forward)
+            let along = vec(1.0, 0.0, 0.0).turned(r.world(wrist))
+            let normal = vec(0.0, 1.0, 0.0).add(along.times(-along.y)).unit()
+            let flat = r.above(wrist).back().mul(basis(along, normal, along.cross(normal)))
+            r.put(wrist, r.turn(wrist).toward(flat, forward * 0.98))
+        }
+        for j in 0..4u64 {
+            let f = j.to_f64()
+            let curl = (0.15 + 0.035 * f + pick(skip, 0.087 + 0.032 * sg * cos(a.step - 0.85), 0.0)) * (1.0 - 0.53 * forward)
+            for k in 0..3u64 {
+                r.set(
+                    "${s}${FINGERS[j]}${PARTS[k]}",
+                    0.0,
+                    pick(k == 0, sg * (1.5 - f) * pick(skip, 0.074, 0.053), 0.0),
+                    -sg * curl * (if k == 0 { 1.0 } else if k == 1 { 1.4 } else { 0.68 }),
+                )
+            }
+        }
+    }
+}
+
+fn Rig.swing(mut r: Rig, name: str, x: f64, y: f64, z: f64) {
+    for i in 0..r.springs.len() {
+        if r.springs[i].name == name {
+            let axes = r.springs[i].axes
+            let node = r.springs[i].node
+            r.nodes[node].turn = r.springs[i].rest.mul(axes.back()).mul(angles(x, y, z)).mul(axes)
+        }
+    }
+}
+
+fn Rig.loop_of(mut r: Rig, clip: Clip) -> u64 {
+    for i in 0..r.loops.len() { if r.loops[i].clip == clip { return i } }
+    let hem = r.solve_hem(clip)
+    r.loops.push(Loop { clip: clip, follow: Follow.new(clip), hem: move hem })
+    r.loops.len() - 1
+}
+
+/// A pose before it reaches the model's own bones, so two can be mixed.
+struct Still { turns: Vec<Q>, hips: V, springs: Vec<Q>, face: Vec<f64>, skirt: Vec<f64>, left: Foot, right: Foot }
+
+/// Works out one frame. `t` runs from 0 to 1 through the clip.
+pub fn Rig.pose(mut r: Rig, clip: Clip, t: f64) -> Pose {
+    let s = r.still(clip, t)
+    r.finish(s)
+}
+
+fn Rig.still(mut r: Rig, clip: Clip, t: f64) -> Still {
+    let at = r.loop_of(clip)
+    for i in 0..r.turns.len() { r.turns[i] = Q {} }
+    // Not every spring sways, and the last frame may have left one turned by a drag.
+    for i in 0..r.springs.len() {
+        let node = r.springs[i].node
+        r.nodes[node].turn = r.springs[i].rest
+    }
+    let a = r.stand(clip, t)
+    if clip.gesture() { r.gesture(clip, a, t) } else { r.carry(clip, a, t) }
+
+    let sway: Vec<f64> = [r.loops[at].follow.sway(k, t) for k in 0..8u64]
+    let links: Vec<V> = [r.loops[at].follow.link(k, t) for k in 0..3u64]
+    let head = sway[4]
+    let bob = sway[5]
+    let nod = sway[6]
+    let flow = sway[7]
+    let g = clip.gesture()
+    let skip = clip == .Playful
+    let weight: Vec<f64> = [0.0, 0.37, 0.46, 0.56, 0.72]
+    for i in 1..5u64 {
+        let b = weight[i]
+        r.swing(
+            "spring_ponytail_$i",
+            b * (bob * 3.1 + nod * 0.24 + a.dip * 0.052 + pick(skip, 0.086, pick(g, 0.103, 0.0))),
+            b * head * 0.57,
+            b * (flow * 3.1 + head * 0.28),
+        )
+        if i > 1 { r.swing("spring_tail_$i", links[i - 2].x, links[i - 2].y, links[i - 2].z) }
+        if i < 4 {
+            let back = -b * (sway[1] * 1.8 + abs(nod) + pick(skip, 0.021 + 0.197 * a.look, pick(g, 0.127 + 0.26 * abs(a.look), 0.0)))
+            for s in ["L", "R"] { r.swing("spring_sidelock_${s}_$i", back, b * head * 0.28, b * (sway[0] * 1.8 - head * 0.27)) }
+        }
+    }
+
+    let hem = r.hem_at(at, t)
+    let skirt = r.skirt.drape(clip, a, sway, hem)
+    let springs: Vec<Q> = [r.nodes[s.node].turn for s in r.springs]
+    Still { turns: r.turns.clone(), hips: r.hips, springs: move springs, face: face(clip, a, t), skirt: move skirt, left: a.left, right: a.right }
+}
+
+/// Goes part of the way from one pose to another, keeping both feet on their paths.
+fn Rig.mix(mut r: Rig, a: Still, b: Still, k: f64) -> Still {
+    for i in 0..r.turns.len() { r.turns[i] = a.turns[i].toward(b.turns[i], k) }
+    r.hips = a.hips.times(1.0 - k).add(b.hips.times(k))
+    let left = a.left.toward(b.left, k)
+    let right = a.right.toward(b.right, k)
+    let _ = r.reach("left", left)
+    let _ = r.reach("right", right)
+    Still {
+        turns: r.turns.clone(), hips: r.hips, left: left, right: right,
+        springs: [a.springs[i].toward(b.springs[i], k) for i in 0..a.springs.len()],
+        face: [a.face[i] * (1.0 - k) + b.face[i] * k for i in 0..a.face.len()],
+        skirt: [a.skirt[i] * (1.0 - k) + b.skirt[i] * k for i in 0..a.skirt.len()],
+    }
+}
+
+/// Carries a pose over to the model's own bones.
+fn Rig.finish(mut r: Rig, s: Still) -> Pose {
+    for i in 0..r.springs.len() {
+        let node = r.springs[i].node
+        r.nodes[node].turn = s.springs[i]
+    }
+    for i in 0..r.human.len() {
+        let node = r.human[i].node
+        r.nodes[node].turn = r.human[i].above.back().mul(s.turns[i]).mul(r.human[i].above).mul(r.human[i].own)
+    }
+    let hips = r.human[r.bone("hips")].node
+    let above = Place {}
+    let up = r.nodes[hips].parent
+    while up != NONE {
+        above = place(r.nodes[up].at, r.nodes[up].turn, r.nodes[up].scale).mul(above)
+        up = r.nodes[up].parent
+    }
+    r.nodes[hips].at = above.undo(s.hips)
+    let world = settle(r.nodes, r.order)
+    let bones: Vec<Place> = [world[r.joints[i]].mul(r.inverse[i]) for i in 0..r.joints.len()]
+    let normals = r.skirt.normals(s.skirt)
+    Pose { bones: move bones, face: s.face.clone(), skirt: s.skirt.clone(), normals: move normals, left: s.left, right: s.right }
+}
+
+/// The weight of each of the head's shapes, numbered as in the model.
+fn face(clip: Clip, a: Act, t: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(26, 0.0)
+    let skip = clip == .Playful
+    let away = if skip { min(abs(t - 0.134), abs(t - 0.741)) } else { abs(t - pick(clip.gesture(), 0.104, 0.37)) }
+    let shut = away * clip.frames().to_f64() / pick(skip, 3.1, 2.15)
+    let lid = max(0.0, 1.0 - shut * shut)
+    let eyes = a.smile * 0.29 * (1.0 - pick(a.squeeze != 0.0, a.squeeze, a.wink))
+    // A smiling eye already closes the lid, so it replaces the blink.
+    out[1] = pick(a.squeeze > 0.0 || a.wink > 0.0 || eyes > 0.0, 0.0, lid * lid)
+    out[2] = a.smile
+    out[11] = eyes
+    out[18] = a.squeeze
+    out[19] = a.wink
+    out[21] = a.smile * 0.83
+    if clip == .Held {
+        out[6] = 0.3
+        out[15] = 0.35
+        out[25] = 0.8
+    }
+    out
+}

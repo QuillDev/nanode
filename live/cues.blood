@@ -1,0 +1,32 @@
+/// Hears from the queue when she should make a move, with the login the nanode app keeps on this PC.
+namespace live
+
+/// Where the queue is. build.sh puts yours here for the build.
+const ORIGIN: str = "https://render.example.org"
+
+pub struct Board { pub clip: Option<stage.Clip> = .None, pub quit: bool = false, pub talking: bool = false, pub voice: f64 = 0.0, pub thinking: bool = false }
+
+fn ask(origin: str, secret: str) -> Option<stage.Clip> needs { http.Client } {
+    let sent = try {
+        http.Client.execute(http.ClientRequest.new(.Post, "$origin/api/cue")
+            .with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 10_000, idle_ms: 5000 })
+            .with_max_response_bytes(1024)
+            .with_header("X-Render-Client", "1")?.with_header("Origin", origin)?.with_header("Sec-Fetch-Site", "same-origin")?
+            .with_header("Cookie", "__Host-nanode=$secret")?)?
+    } catch { _ => return .None }
+    if sent.status != 200 { return .None }
+    let name = std.json.decode_bytes<Option<str>>(sent.body.view_of()) ?? return .None
+    stage.Clip.named(name ?? return .None)
+}
+
+/// Asks every two seconds until the window closes. An unpaired PC has no login and stays quiet.
+pub fn hear(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+    loop {
+        let secret = pane.saved_secret(folder)
+        if secret != "" && ask(origin, secret) is .Some(clip) { board.with_mutex { mut b => b.clip = .Some(clip) } }
+        for _ in 0..20u64 {
+            if board.with_mutex({ mut b => b.quit }) { return }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}

@@ -1,0 +1,120 @@
+/// The window: what she is drawing, how the queue stands, and Pause.
+namespace nanode
+
+const WIDTH: f64 = 394.0
+const HEIGHT: f64 = 476.0
+const PAGE: u32 = 0xe5e8ee
+const DARK: u32 = 0x18181b
+const PAUSE: u64 = 100
+const COPY: u64 = 101
+/// The pictures the window keeps.
+const FACE: u64 = 0
+const RENDER: u64 = 1
+
+struct Screen { title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, drawn: bool, copied: bool }
+
+fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
+    p.begin(PAGE)
+    if s.code == "" && s.drawn { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
+        let y = if s.code == "" { 97.0 } else { 58.0 }
+        p.picture(FACE, 133.0, y, 128.0, 128.0)
+        p.words(s.title, 10.0, y + 144.0, WIDTH - 20.0, 40.0, 22.0, .Strong, DARK, true)
+        p.words(s.line, 10.0, y + 180.0, WIDTH - 20.0, 24.0, 14.0, .Plain, 0x52525b, true)
+        if s.code != "" {
+            p.words(s.code, 10.0, y + 203.0, WIDTH - 20.0, 36.0, 24.0, .Mono, DARK, true)
+            p.button(COPY, if s.copied { "Copied" } else { "Copy ID" }, 147.0, y + 244.0, 100.0, 36.0, 14.0, DARK, 0x3f3f46, PAGE)
+        }
+    }
+    p.round(14.0, 394.0, WIDTH - 28.0, 60.0, 30.0, DARK, PAGE)
+    p.round(34.0, 419.0, 9.0, 9.0, 4.5, if s.manual || s.full { 0xfbbf24 } else if s.busy { 0xf472b6 } else if s.ready { 0x4ade80 } else { 0x71717a }, DARK)
+    let top = if s.manual { "Paused" } else if s.full { "Paused for full screen" } else { s.title }
+    let under = if s.manual { "" } else if s.full { "Resumes by itself" } else { s.line }
+    p.words(top, 55.0, if under == "" { 412.0 } else { 403.0 }, 205.0, 24.0, 14.0, .Strong, 0xfafafa, false)
+    p.words(under, 55.0, 423.0, 205.0, 20.0, 12.0, .Plain, 0xa1a1aa, false)
+    let wide = if s.manual { 100.0 } else { 84.0 }
+    p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 370.0 - wide, 404.0, wide, 40.0, 14.0, if s.manual { 0xdb2777 } else { 0x3f3f46 }, if s.manual { 0xbe185d } else { 0x52525b }, DARK)
+    p.finish()
+}
+
+/// The picture shown before the first render. It sits inside the Windows program.
+fn face() -> Vec<u8> needs { stage.Native } {
+    let found = pane.win(c"kernel32.dll", c"FindResourceW", pane.program(), 2, 10)
+    if found == 0 { return [] }
+    let n = pane.win(c"kernel32.dll", c"SizeofResource", pane.program(), found) % 4_294_967_296
+    let at = pane.win(c"kernel32.dll", c"LockResource", pane.win(c"kernel32.dll", c"LoadResource", pane.program(), found))
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if at != 0 { let _ = stage.Native.get_bytes(mut out, at, n) }
+    out
+}
+
+/// Rounds a square picture's corners into the page.
+fn round(mut art: image.Image) {
+    let side = art.w.to_f64()
+    let page: [u32; 3] = [PAGE / 65_536, PAGE / 256 % 256, PAGE % 256]
+    for y in 0..art.h.to_u64() {
+        for x in 0..art.w.to_u64() {
+            let c = pane.cover(x.to_f64() + 0.5, y.to_f64() + 0.5, side, side, side * 0.22)
+            for k in 0..3u64 {
+                let at = (y * art.w.to_u64() + x) * 4 + k
+                art.pixels[at] = pane.mix(art.pixels[at].to_u32(), page[k], c)
+            }
+        }
+    }
+}
+
+/// Shows the window until the app quits. False when it couldn't open.
+fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool needs { stage.Native, pane.Callback, std.sys.Fs, std.sys.Clock } {
+    if !(std.os.target() is .Windows) {
+        while !quitting(board) { nap(200) }
+        return true
+    }
+    let p = pane.Pane.open("nanodeWindow", "nanode", WIDTH, HEIGHT, PAGE) ?? return false
+    let art: Option<image.Image> = try image.decode(face(), image.Caps {})
+    if art is .Some(art) {
+        round(mut art)
+        p.load(FACE, art.pixels, art.w.to_u64(), art.h.to_u64())
+    }
+    let s = Screen { title: "", line: "", code: "", busy: false, ready: false, manual: false, full: false, drawn: false, copied: false }
+    let copied = ""
+    let hidden = false
+    let shown = ""
+    loop {
+        let pixels: Vec<u8> = []
+        let (quit, raise, tray) = board.with_mutex { mut b =>
+            s.title = b.title.clone()
+            s.line = b.line.clone()
+            s.code = b.code.clone()
+            s.busy = b.busy
+            s.ready = b.paired
+            s.manual = b.manual
+            s.full = b.full
+            if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
+            let raised = b.raise
+            b.raise = false
+            (b.quit, raised, b.tray)
+        }
+        if quit { return true }
+        s.copied = s.code != "" && copied == s.code
+        if raise { hidden = false }
+        if !hidden {
+            if pixels.len() > 0 { p.load(RENDER, pixels, SIDE, SIDE); s.drawn = true }
+            // Draws only when something the window shows has changed.
+            let now = "${s.title}|${s.line}|${s.code}|${s.busy}${s.ready}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
+            if pixels.len() > 0 || now != shown {
+                draw(s, mut p)
+                if shown == "" { p.show(5) }
+                shown = now
+            }
+        }
+        if raise { p.raise() }
+        for what in p.listen(if hidden { 200 } else if s.busy { 15 } else { 60 }) {
+            if what == PAUSE {
+                let paused = board.with_mutex { mut b => b.manual = !b.manual; b.manual }
+                std.sys.Fs.write_atomic(std.path.join(folder, "paused"), std.bytes.of_str(if paused { "yes" } else { "no" })) ?? ()
+            }
+            if what == COPY && p.to_clipboard(s.code) { copied = s.code.clone() }
+            // Keep working in the tray. Without an icon to come back from, minimize instead.
+            if what == pane.CLOSE { if tray { hidden = true; p.show(0) } else { p.show(6) } }
+        }
+    }
+}
