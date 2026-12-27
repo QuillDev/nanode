@@ -11,7 +11,7 @@ const LEASE: u64 = 80
 pub struct Board {
     pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
     pub title: str = "Connecting…", pub line: str = "", pub code: str = "",
-    pub busy: bool = false, pub paired: bool = false, pub picture: Vec<u8> = [], pub fresh: bool = false,
+    pub transferring: bool = false, pub busy: bool = false, pub paired: bool = false, pub picture: Vec<u8> = [], pub fresh: bool = false,
 }
 
 enum Trouble { Refused { code: u16 }, Offline, Drawing, Quit }
@@ -31,17 +31,24 @@ fn say(board: std.sync.Shared<std.sync.Mutex<Board>>, title: str, line: str = ""
     board.with_mutex { mut b => b.title = title.clone(); b.line = line.clone(); b.code = code.clone() }
 }
 
-fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "", offset: u64 = 0) -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
+fn Worker.request(w: Worker, method: http.Method, path: str, lease: str, gpu: str, offset: u64) -> http.ClientRequest fails { Trouble } {
     let r = http.ClientRequest.new(method, "${w.origin}/render/v1/$path")
         .with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 120_000, idle_ms: 60_000 })
-        .with_max_response_bytes(MOST_MODEL)
-    let sent = try {
+        .with_max_response_bytes(if path == "input" { BLOCK } else { MOST_MODEL })
+    try {
         r = r.with_header("X-Render-Client", "1")?.with_header("Origin", w.origin)?.with_header("Sec-Fetch-Site", "same-origin")?
         if w.secret != "" { r = r.with_header("Cookie", "__Host-nanode=${w.secret}")? }
         if lease != "" { r = r.with_header("X-Lease", lease)? }
         if path == "next" { r = r.with_header("X-GPU-Tools", w.tools)? }
         if path == "input" || path == "output" { r = r.with_header("X-Offset", "$offset")? }
         if gpu != "" { r = r.with_header("X-Render-GPU", gpu)? }
+        r
+    } catch { _ => fail Trouble.Offline }
+}
+
+fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "", offset: u64 = 0) -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
+    let r = w.request(method, path, lease, gpu, offset)?
+    let sent = try {
         if body.len() > 0 { r = r.with_bytes_body(move body) }
         http.Client.execute(r)?
     } catch { _ => fail Trouble.Offline }
@@ -56,7 +63,7 @@ fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", mo
 }
 
 fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>) -> str {
-    board.with_mutex { mut b => if b.manual { "paused" } else if b.full { "fullscreen" } else { "" } }
+    board.with_mutex { mut b => if b.manual { "paused" } else if b.full && !b.transferring { "fullscreen" } else { "" } }
 }
 fn quitting(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool { board.with_mutex { mut b => b.quit } }
 

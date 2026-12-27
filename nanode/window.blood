@@ -87,7 +87,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.busy = b.busy
             s.ready = b.paired
             s.manual = b.manual
-            s.full = b.full
+            s.full = b.full && !b.transferring
             if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
             let raised = b.raise
             b.raise = false
