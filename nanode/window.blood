@@ -3,7 +3,7 @@ namespace nanode
 
 const WIDTH: f64 = 394.0
 const HEIGHT: f64 = 476.0
-const PAGE: u32 = 0xe5e8ee
+const PAGE: u32 = 0xf8f8fa
 const DARK: u32 = 0x18181b
 const PAUSE: u64 = 100
 const COPY: u64 = 101
@@ -11,34 +11,34 @@ const COPY: u64 = 101
 const FACE: u64 = 0
 const RENDER: u64 = 1
 
-struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, drawn: bool, copied: bool }
+struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, drawn: bool, copied: bool }
 
 fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     p.begin(PAGE)
+    let title = if s.manual { "Paused" } else if s.full { "GPU paused" } else { s.title }
+    let line = if s.manual { "Resume to continue processing jobs." } else if s.full { "Resumes when you leave full screen." } else { s.line }
     if s.rows.len() > 0 {
         activity(s, mut p)
-        p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 22.0, 410.0, 350.0, 44.0, 14.0, if s.manual { 0xdb2777 } else { DARK }, if s.manual { 0xbe185d } else { 0x3f3f46 }, PAGE)
+    } else if s.code == "" && s.drawn && s.busy {
+        p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH)
+        p.round(22.0, 410.0, 350.0, 44.0, 22.0, DARK, PAGE)
+        p.words(title, 42.0, 412.0, 196.0, 20.0, 14.0, .Strong, 0xfafafa, false)
+        p.words(line, 42.0, 432.0, 196.0, 18.0, 12.0, .Plain, 0xa1a1aa, false)
+        p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 250.0, 414.0, 118.0, 36.0, 14.0, 0x3f3f46, 0x52525b, DARK)
         p.finish()
         return
-    }
-    if s.code == "" && s.drawn { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
-        let y = if s.code == "" { 97.0 } else { 58.0 }
-        p.picture(FACE, 133.0, y, 128.0, 128.0)
-        p.words(s.title, 10.0, y + 144.0, WIDTH - 20.0, 40.0, 22.0, .Strong, DARK, true)
-        p.words(s.line, 10.0, y + 180.0, WIDTH - 20.0, 24.0, 14.0, .Plain, 0x52525b, true)
-        if s.code != "" {
-            p.words(s.code, 10.0, y + 203.0, WIDTH - 20.0, 36.0, 24.0, .Mono, DARK, true)
-            p.button(COPY, if s.copied { "Copied" } else { "Copy ID" }, 147.0, y + 244.0, 100.0, 36.0, 14.0, DARK, 0x3f3f46, PAGE)
+    } else {
+        let pairing = s.code != ""
+        let y = if pairing { 64.0 } else { 118.0 }
+        p.picture(FACE, 157.0, y, 80.0, 80.0)
+        p.words(if pairing { s.title } else { title }, 22.0, y + 102.0, 350.0, 34.0, 23.0, .Strong, DARK, true)
+        p.words(if pairing { s.line } else { line }, 22.0, y + 140.0, 350.0, 22.0, 14.0, .Plain, 0x62626d, true)
+        if pairing {
+            p.words(s.code, 22.0, 246.0, 350.0, 36.0, 24.0, .Mono, DARK, true)
+            p.button(COPY, if s.copied { "Copied" } else { "Copy ID" }, 147.0, 296.0, 100.0, 36.0, 14.0, DARK, 0x3f3f46, PAGE)
         }
     }
-    p.round(14.0, 394.0, WIDTH - 28.0, 60.0, 30.0, DARK, PAGE)
-    p.round(34.0, 419.0, 9.0, 9.0, 4.5, if s.manual || s.full { 0xfbbf24 } else if s.busy { 0xf472b6 } else if s.ready { 0x4ade80 } else { 0x71717a }, DARK)
-    let top = if s.manual { "Paused" } else if s.full { "GPU paused" } else { s.title }
-    let under = if s.manual { "" } else if s.full { "Resumes by itself" } else { s.line }
-    p.words(top, 55.0, if under == "" { 412.0 } else { 403.0 }, 205.0, 24.0, 14.0, .Strong, 0xfafafa, false)
-    p.words(under, 55.0, 423.0, 205.0, 20.0, 12.0, .Plain, 0xa1a1aa, false)
-    let wide = if s.manual { 100.0 } else { 84.0 }
-    p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 370.0 - wide, 404.0, wide, 40.0, 14.0, if s.manual { 0xdb2777 } else { 0x3f3f46 }, if s.manual { 0xbe185d } else { 0x52525b }, DARK)
+    p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 22.0, 410.0, 350.0, 44.0, 14.0, if s.manual { 0xdb2777 } else { DARK }, if s.manual { 0xbe185d } else { 0x3f3f46 }, PAGE)
     p.finish()
 }
 
@@ -80,7 +80,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         round(mut art)
         p.load(FACE, art.pixels, art.w.to_u64(), art.h.to_u64())
     }
-    let s = Screen { title: "", line: "", code: "", busy: false, ready: false, manual: false, full: false, drawn: false, copied: false }
+    let s = Screen { title: "", line: "", code: "", busy: false, manual: false, full: false, drawn: false, copied: false }
     let copied = ""
     let hidden = false
     let shown = ""
@@ -93,7 +93,6 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.busy = b.busy || b.jobs.len() > 0
             s.rows = b.rows()
             if s.rows.len() > 0 { s.drawn = false }
-            s.ready = b.paired
             s.manual = b.manual
             s.full = b.full && b.busy
             if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
@@ -114,7 +113,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
                 key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
             }
             if !found { s.selected = 0 }
-            let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.ready}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
+            let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
             if pixels.len() > 0 || now != shown {
                 draw(s, mut p)
                 if shown == "" { p.show(5) }
