@@ -52,12 +52,12 @@ fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lea
     let upload = source.tag == ""
     let path = if upload { "output" } else { "input" }
     let label = if upload { "Uploading" } else { "Downloading" }
-    board.with_mutex { mut b => b.transferring = true; b.line = label.clone() }
-    defer board.with_mutex { mut b => b.transferring = false }
+    board.with_mutex { mut b => if upload { b.up = label.clone() } else { b.down = label.clone() } }
+    defer board.with_mutex { mut b => if upload { b.up = "" } else { b.down = "" } }
     let at = start
     let retries: u64 = 0
     loop {
-        w.ready(board, lease)?
+        w.ready(board, lease, 0, 0, 0, true)?
         let before = at
         let began = std.sys.Clock.now()
         let batch: Vec<http.ClientRequest> = []
@@ -97,7 +97,8 @@ fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lea
         retries = 0
         let ms = (std.sys.Clock.now() - began) / 1_000_000 + 1
         let rate = (at - before) / ms / 1000
-        board.with_mutex { mut b => b.line = "$label ${at * 100 / source.size}% · $rate MB/s" }
+        let line = "$label ${at * 100 / source.size}% · $rate MB/s"
+        board.with_mutex { mut b => if upload { b.up = line.clone() } else { b.down = line.clone() } }
         if !upload && at == source.size { return }
     }
 }

@@ -1,0 +1,37 @@
+namespace nanode
+
+@derive(Copy, Eq)
+enum Phase { Download, Compute, Upload }
+struct Slot { id: i64, phase: Phase, active: bool = false }
+
+/// Moving on frees the previous stage even if the next one is occupied.
+fn Board.claim(mut b: Board, id: i64, phase: Phase) -> bool {
+    let free = true
+    for slot in mut b.jobs {
+        if slot.id == id && slot.phase != phase { slot.phase = phase; slot.active = false }
+        if slot.id != id && slot.phase == phase && (slot.active || slot.id < id) { free = false }
+    }
+    if free { for slot in mut b.jobs { if slot.id == id { slot.active = true } } }
+    free
+}
+
+fn Worker.enter(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, phase: Phase) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    loop {
+        let claimed = board.with_mutex { mut b => b.claim(job.id, phase) }
+        w.ready(board, job.lease, 0, 0, 0, phase != .Compute)?
+        if claimed { return }
+        nap(150)
+    }
+}
+
+test "download, compute and upload can run together while a second compute waits" {
+    let b = Board {}
+    for i in 1..4 { b.jobs.push(Slot { id: i.to_i64(), phase: .Download }) }
+    assert b.claim(1, .Download) && !b.claim(2, .Download)
+    assert b.claim(1, .Compute) && b.claim(2, .Download)
+    assert !b.claim(2, .Compute) && b.claim(3, .Download)
+    assert b.claim(1, .Upload) && b.claim(2, .Compute) && b.claim(3, .Download)
+    assert !b.claim(2, .Upload) && b.claim(3, .Compute)
+    b.jobs.retain({ slot => slot.id != 1 })
+    assert b.claim(2, .Upload)
+}

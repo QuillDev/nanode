@@ -43,7 +43,7 @@ fn Route.limit(r: Route) -> u64 { if r == .Output { 4_194_304 } else if r == .Fi
 
 pub struct Files { pub origin: str, pub host: str, pub page: str, pub script: str, pub icon: Vec<u8>, pub model: Vec<u8> }
 /// A renderer waiting for work.
-struct Held { request: u64, secret: str, tools: str, until: i64 }
+struct Held { request: u64, secret: str, tools: str, pipeline: bool, until: i64 }
 pub struct Live { ceremonies: Ceremonies, held: Vec<Held> }
 pub fn Live.new() -> Live { Live { ceremonies: Ceremonies { list: [] }, held: [] } }
 
@@ -200,7 +200,7 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         if meta.match_status != 200 { return .Reply(plain(404)) }
         let route = ROUTES[meta.route_id.to_u64()].2
         if route == .Next {
-            live.with_mutex { mut l => l.held.push(Held { request: meta.request_id, tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now() + HOLD }) }
+            live.with_mutex { mut l => l.held.push(Held { request: meta.request_id, pipeline: req.header("X-Pipeline") == .Some("3"), tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now() + HOLD }) }
             return .Pull { head: http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok() }
         }
         .Reply(try { if route.renders() { render(route, req, files)? } else { page(route, req, files, live)? } } catch {
@@ -226,8 +226,8 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         try {
             // The 200 has already gone out, so an unpaired computer hears "no work" now and 403 when it asks again.
             if !queue.approved(h.secret)? { out.push_str("null"); return .Done }
-            if !queue.waiting(now(), h.tools)? && now() < h.until { return .Wait }
-            out.push_str(std.json.encode(queue.next(h.secret, now(), h.tools)?))
+            if !queue.waiting(now(), h.tools, h.pipeline)? && now() < h.until { return .Wait }
+            out.push_str(std.json.encode(queue.next(h.secret, now(), h.tools, h.pipeline)?))
             .Done
         } catch { _ => .Abort }
     }

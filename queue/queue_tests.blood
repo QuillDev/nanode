@@ -122,3 +122,29 @@ test "parallel upload accepts an early tail but not gaps, conflicting retries or
         assert completed(id)? && std.sys.Fs.read(output(id))? == first
     }
 }
+
+test "a pipeline can overlap three file jobs without handing out an avatar or a fourth job" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let pc = hello("", 1000)?
+        assert approve(pc.id, 1000)?
+        let tools = ",hop,gpu:cycles,"
+        let a = submit("cycles", "a")?
+        let _ = add("hop", .None)?
+        let b = submit("cycles", "b")?
+        let c = submit("cycles", "c")?
+        let d = submit("cycles", "d")?
+        let one = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
+        assert one.id == a && next(pc.secret, 1001, tools)? is .None
+        assert waiting(1001, tools, true)?
+        let two = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
+        let three = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
+        assert two.id == b && three.id == c
+        assert !waiting(1001, tools, true)? && next(pc.secret, 1001, tools, true)? is .None
+        give_up(pc.secret, two.lease, 1002)?
+        let four = next(pc.secret, 1003, tools, true)? ?? { assert false; return }
+        assert four.id == d
+        beat(pc.secret, .Busy, one.lease, 1004)?
+        beat(pc.secret, .Busy, three.lease, 1004)?
+    }
+}
