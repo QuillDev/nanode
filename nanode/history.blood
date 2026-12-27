@@ -8,17 +8,21 @@ const PER_PAGE: u64 = 5
 @derive(std.Json)
 struct Event { time: str, text: str }
 fn history(folder: str) -> Vec<Event> needs { std.sys.Fs } {
-    let data = std.sys.Fs.read(std.path.join(folder, "history.json")) ?? return []
+    read_events(std.sys.Fs.read(std.path.join(folder, "history.json")) ?? return [])
+}
+fn read_events(data: Vec<u8>) -> Vec<Event> {
     std.json.decode_bytes<Vec<Event>>(data.view_of()) ?? []
 }
+/// Adds an event and gives the history to save.
+fn Board.log(mut b: Board, at: std.time.Timestamp, text: str) -> Vec<u8> {
+    if b.events.len() >= 200 { b.events = b.events.slice(b.events.len() - 199, b.events.len()) }
+    b.revision += 1
+    b.events.push(Event { time: std.time.format_rfc3339(at)[0..19].clone().replace("T", " "), text: text.clone() })
+    std.bytes.of_str(std.json.encode(b.events))
+}
 fn record(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
-    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
-    board.with_mutex { mut b =>
-        if b.events.len() >= 200 { b.events = b.events.slice(b.events.len() - 199, b.events.len()) }
-        b.revision += 1
-        b.events.push(Event { time: stamp[0..19].clone().replace("T", " "), text: text.clone() })
-        std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), std.bytes.of_str(std.json.encode(b.events))) ?? ()
-    }
+    let at = std.sys.Clock.wall()
+    board.with_mutex { mut b => std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), b.log(at, text)) ?? () }
 }
 fn timeline(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     p.button(BACK, "Back", 22.0, 16.0, 72.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE)

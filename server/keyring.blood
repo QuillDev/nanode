@@ -1,0 +1,85 @@
+/// The owner's sign-in rules on plain rows. `load_keys` reads what a rule needs, and `save_keys` writes what it changed.
+namespace server
+
+@derive(sql.Row, Eq)
+struct Passkey { id: Vec<u8>, cose_key: Vec<u8>, sign_count: i64 }
+/// A secret that works until it expires, kept as its digest.
+@derive(sql.Row, Eq)
+struct Ticket { digest: str, expires: i64 }
+struct Keyring { passkeys: Vec<Passkey>, links: Vec<Ticket>, sessions: Vec<Ticket> }
+
+/// The named passkey, link and session, with the links and sessions that have expired.
+fn load_keys(tx: sql.Tx, now: i64, credential: [u8], setup: str, session: str) -> Keyring needs { sql.Db } fails { sql.Error } {
+    let (which, link, d) = (sql.Val.Bytes(credential.to_vec()), queue.digest(setup), queue.digest(session))
+    Keyring {
+        passkeys: tx.query_as<Passkey>(sql"SELECT id, cose_key, sign_count FROM passkeys WHERE id = $which")?,
+        links: tx.query_as<Ticket>(sql"SELECT digest, expires FROM setup_links WHERE digest = $link OR expires <= $now")?,
+        sessions: tx.query_as<Ticket>(sql"SELECT digest, expires FROM sessions WHERE digest = $d OR expires <= $now")?,
+    }
+}
+fn save_keys(tx: sql.Tx, old: Keyring, new: Keyring) needs { sql.Db } fails { sql.Error } {
+    // Rules only add passkeys at the end. One registered twice fails here as a duplicate.
+    for i in 0..new.passkeys.len() {
+        let p = new.passkeys[i]
+        let (id, cose, count) = (sql.Val.Bytes(p.id.clone()), sql.Val.Bytes(p.cose_key.clone()), p.sign_count)
+        if i >= old.passkeys.len() { let _ = tx.exec(sql"INSERT INTO passkeys (id, cose_key, sign_count) VALUES ($id, $cose, $count)")? }
+        else if p != old.passkeys[i] { let _ = tx.exec(sql"UPDATE passkeys SET sign_count = $count WHERE id = $id")? }
+    }
+    for t in old.links { let d = t.digest.clone(); if !new.links.contains(t) { let _ = tx.exec(sql"DELETE FROM setup_links WHERE digest = $d")? } }
+    for t in new.links { let (d, until) = (t.digest.clone(), t.expires); if !old.links.contains(t) { let _ = tx.exec(sql"INSERT INTO setup_links (digest, expires) VALUES ($d, $until)")? } }
+    for t in old.sessions { let d = t.digest.clone(); if !new.sessions.contains(t) { let _ = tx.exec(sql"DELETE FROM sessions WHERE digest = $d")? } }
+    for t in new.sessions { let (d, until) = (t.digest.clone(), t.expires); if !old.sessions.contains(t) { let _ = tx.exec(sql"INSERT INTO sessions (digest, expires) VALUES ($d, $until)")? } }
+}
+
+fn good(tickets: Vec<Ticket>, secret: str, now: i64) -> bool {
+    let d = queue.digest(secret)
+    tickets.any({ t => t.digest == d && t.expires > now })
+}
+
+fn Keyring.add_link(mut k: Keyring, secret: str, now: i64) {
+    k.links.retain({ t => t.expires > now })
+    k.links.push(Ticket { digest: queue.digest(secret), expires: now + LINK_TIME })
+}
+
+fn Keyring.begin_register(k: Keyring, mut c: Ceremonies, setup: str, now: i64) -> Started needs { std.sys.Random } fails { std.os.Errno, Refused } {
+    if !good(k.links, setup, now) { fail refuse("That setup link expired or was already used.") }
+    c.start(true, setup, now)?
+}
+
+/// Ends a registration prompt and checks its answer. Gives the new passkey and the setup link it came from.
+fn Ceremonies.registered(mut c: Ceremonies, id: str, client_data: [u8], attestation: [u8], origin: str, host: str, now: i64) -> (Registered, str) fails { Refused } {
+    let e = c.take(id, true, now)?
+    (verify_registration(client_data, attestation, Expected { challenge: e.challenge.clone(), origin: origin.clone(), host: host.clone() })?, e.setup.clone())
+}
+
+/// Saves a new passkey, uses up its setup link and signs the browser in as `session`.
+fn Keyring.register(mut k: Keyring, key: Registered, setup: str, now: i64, session: str) fails { Refused } {
+    if !good(k.links, setup, now) { fail refuse("That setup link expired or was already used.") }
+    let used = queue.digest(setup)
+    k.links.retain({ t => t.digest != used })
+    k.passkeys.push(Passkey { id: key.id.clone(), cose_key: key.cose_key.clone(), sign_count: key.sign_count.to_i64() })
+    k.begin_session(session, now)
+}
+
+/// Checks a passkey against the prompt it answers and signs the browser in as `session`.
+fn Keyring.login(mut k: Keyring, e: Ceremony, credential: [u8], given: Assertion, origin: str, host: str, now: i64, session: str) fails { Refused } {
+    let want = Expected { challenge: e.challenge.clone(), origin: origin.clone(), host: host.clone() }
+    let known = false
+    for p in mut k.passkeys {
+        if p.id.view_of() != credential { continue }
+        p.sign_count = verify_assertion(given, want, p.cose_key, p.sign_count)?.to_i64()
+        known = true
+    }
+    if !known { fail refuse("This passkey isn't registered here.") }
+    k.begin_session(session, now)
+}
+
+fn Keyring.begin_session(mut k: Keyring, session: str, now: i64) {
+    k.sessions.retain({ t => t.expires > now })
+    k.sessions.push(Ticket { digest: queue.digest(session), expires: now + SESSION_TIME })
+}
+fn Keyring.signed_in(k: Keyring, session: str, now: i64) -> bool { good(k.sessions, session, now) }
+fn Keyring.sign_out(mut k: Keyring, session: str) {
+    let d = queue.digest(session)
+    k.sessions.retain({ t => t.digest != d })
+}
