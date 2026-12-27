@@ -1,0 +1,187 @@
+/// The queue's rules on plain rows. The loads read what a rule needs, and `save` writes what it changed.
+namespace queue
+
+@derive(sql.Row, Eq)
+pub struct Device { pub digest: str, pub id: str, pub created: i64, pub approved: i64, pub last_seen: Option<i64>, pub state: Option<str>, pub gpu: Option<str> }
+@derive(sql.Row, Eq)
+pub struct Work { pub id: i64, pub clip: str, pub frame: Option<i64>, pub status: str, pub attempts: i64, pub lease: Option<str>, pub expires: Option<i64>, pub device: Option<str> }
+/// The computers and jobs a rule needs.
+pub struct Book { pub devices: Vec<Device>, pub jobs: Vec<Work> }
+
+fn load_devices(tx: sql.Tx) -> Vec<Device> needs { sql.Db } fails { sql.Error } { tx.query_as<Device>(sql"SELECT digest, id, created, approved, last_seen, state, gpu FROM devices")? }
+/// The running jobs and the oldest queued one of each clip, which is all that choosing the next job needs.
+fn load(tx: sql.Tx) -> Book needs { sql.Db } fails { sql.Error } {
+    Book {
+        devices: load_devices(tx)?,
+        jobs: tx.query_as<Work>(sql"SELECT id, clip, frame, status, attempts, lease, expires, device FROM jobs WHERE status = 'running' OR id IN (SELECT min(id) FROM jobs WHERE status = 'queued' GROUP BY clip)")?,
+    }
+}
+/// Only the job a lease names, finished or not.
+fn load_held(tx: sql.Tx, lease: str) -> Book needs { sql.Db } fails { sql.Error } {
+    Book { devices: load_devices(tx)?, jobs: tx.query_as<Work>(sql"SELECT id, clip, frame, status, attempts, lease, expires, device FROM jobs WHERE lease = $lease")? }
+}
+
+fn save(tx: sql.Tx, old: Book, new: Book) needs { sql.Db } fails { sql.Error } {
+    for d in old.devices {
+        let key = d.digest.clone()
+        if !new.devices.any({ n => n.digest == key }) { let _ = tx.exec(sql"DELETE FROM devices WHERE digest = $key")? }
+    }
+    for d in new.devices {
+        if old.devices.contains(d) { continue }
+        let (key, id, created, approved, seen, state) = (d.digest.clone(), d.id.clone(), d.created, d.approved, d.last_seen, d.state.clone())
+        let _ = tx.exec(sql"INSERT INTO devices (digest, id, created, approved, last_seen, state) VALUES ($key, $id, $created, $approved, $seen, $state) ON CONFLICT(digest) DO UPDATE SET approved = $approved, last_seen = $seen, state = $state")?
+    }
+    // Rules change jobs in place, so each one keeps its position.
+    for i in 0..new.jobs.len() {
+        let j = new.jobs[i]
+        if j == old.jobs[i] { continue }
+        let (id, status, attempts, lease, expires, device) = (j.id, j.status.clone(), j.attempts, j.lease.clone(), j.expires, j.device.clone())
+        let _ = tx.exec(sql"UPDATE jobs SET status = $status, attempts = $attempts, lease = $lease, expires = $expires, device = $device WHERE id = $id")?
+    }
+}
+
+pub fn Book.approved(b: Book, secret: str) -> bool {
+    let d = digest(secret)
+    b.devices.any({ x => x.digest == d && x.approved == 1 })
+}
+
+pub fn Book.hello(mut b: Book, secret: str, now: i64, fresh: str, letters: str) -> Hello fails { Refused } {
+    let d = digest(secret)
+    let since = now - PENDING_TIME
+    for known in b.devices {
+        if known.digest != d { continue }
+        if known.approved == 1 { return Hello { id: "", paired: true, secret: "" } }
+        if known.created > since { return Hello { id: known.id.clone(), paired: false, secret: "" } }
+    }
+    b.devices.retain({ x => x.approved == 1 || x.created > since })
+    let pending: i64 = 0
+    let recent: i64 = 0
+    for x in b.devices { if x.approved == 0 { pending += 1; if x.created > now - 60 { recent += 1 } } }
+    if pending >= MOST_PENDING || recent >= MOST_A_MINUTE { fail Refused { code: 429 } }
+    let id = "${letters[0..4]}-${letters[4..8]}-${letters[8..12]}"
+    b.devices.push(Device { digest: digest(fresh), id: id.clone(), created: now, approved: 0, last_seen: .None, state: .None, gpu: .None })
+    Hello { id: id, paired: false, secret: fresh.clone() }
+}
+
+pub fn Book.approve(mut b: Book, id: str, now: i64) -> bool {
+    for x in mut b.devices { if x.id == id && x.approved == 0 && x.created > now - PENDING_TIME { x.approved = 1; return true } }
+    false
+}
+
+pub fn Book.revoke(mut b: Book) {
+    b.devices.clear()
+    for j in mut b.jobs { if j.status == "running" { j.status = "queued"; j.lease = .None } }
+}
+
+/// Forgets one paired computer and puts its unfinished work back.
+pub fn Book.forget(mut b: Book, id: str) -> bool {
+    let known = b.devices.find({ x => x.id == id && x.approved == 1 }) ?? return false
+    b.devices.retain({ x => x.digest != known.digest })
+    for j in mut b.jobs { if j.status == "running" && j.runs_on(known.digest) { j.status = "queued"; j.lease = .None } }
+    true
+}
+
+fn Work.runs_on(j: Work, digest: str) -> bool { j.device is .Some(d) && d == digest }
+/// The paired computers, and whether each has a live job.
+pub fn Book.computers(b: Book, now: i64) -> Vec<Computer> {
+    let out: Vec<Computer> = []
+    for x in b.devices {
+        if x.approved != 1 { continue }
+        let working = b.jobs.any({ j => j.status == "running" && (j.expires ?? 0) > now && j.runs_on(x.digest) })
+        out.push(Computer { id: x.id.clone(), state: x.state.clone(), idle: now - (x.last_seen ?? 0), gpu: x.gpu.clone(), working: working })
+    }
+    out
+}
+
+pub fn Book.seen(mut b: Book, secret: str, state: str, now: i64) fails { Refused } {
+    let d = digest(secret)
+    for x in mut b.devices { if x.digest == d && x.approved == 1 { x.last_seen = .Some(now); x.state = .Some(state.clone()); return } }
+    fail Refused { code: 403 }
+}
+
+/// Which job this computer could start now. Only its own jobs hold it back. A lease that ran out counts as waiting.
+fn Book.pick(b: Book, secret: str, now: i64, tools: str, pipeline: bool, support: Support) -> Option<i64> {
+    let d = digest(secret)
+    let active: u64 = 0
+    let drawing = false
+    for j in b.jobs {
+        if j.status == "running" && (j.expires ?? 0) > now && j.runs_on(d) { active += 1; if !j.clip.starts_with("gpu:") { drawing = true } }
+    }
+    if active >= 3 || (active > 0 && (!pipeline || drawing)) { return .None }
+    let first: Option<i64> = .None
+    for j in b.jobs {
+        if j.status != "queued" && !(j.status == "running" && (j.expires ?? 0) <= now) { continue }
+        let able = if j.clip.starts_with("gpu:") { tools.contains(",${j.clip},") } else { support is .WithAvatar && active == 0 }
+        if able && (first is .None || j.id < (first ?? 0)) { first = .Some(j.id) }
+    }
+    first
+}
+pub fn Book.waiting(b: Book, secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool { b.pick(secret, now, tools, pipeline, support) is .Some(_) }
+
+/// Old clients hold one job. Pipeline clients may hold three file jobs, never concurrent avatar jobs. A job that expires three times has failed.
+pub fn Book.next(mut b: Book, secret: str, now: i64, lease: str, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> Option<Job> fails { Refused } {
+    b.seen(secret, "next", now)?
+    for j in mut b.jobs {
+        if j.status == "running" && (j.expires ?? 0) <= now { j.status = if j.attempts >= 3 { "failed" } else { "queued" }; j.lease = .None }
+    }
+    let id = b.pick(secret, now, tools, pipeline, support) ?? return .None
+    for j in mut b.jobs {
+        if j.id != id { continue }
+        j.status = "running"
+        j.attempts += 1
+        j.lease = .Some(lease.clone())
+        j.expires = .Some(now + LEASE_TIME)
+        j.device = .Some(digest(secret))
+        return .Some(Job { id: id, clip: j.clip.clone(), frame: j.frame, lease: lease.clone() })
+    }
+    .None
+}
+
+fn Work.holds(j: Work, lease: str) -> bool { j.lease is .Some(l) && l == lease }
+pub fn Book.held(b: Book, lease: str) -> Work fails { Refused } {
+    for j in b.jobs { if j.holds(lease) { return j.clone() } }
+    fail Refused { code: 409 }
+}
+fn Work.live(j: Work, now: i64) fails { Refused } {
+    if j.status != "running" || (j.expires ?? 0) <= now { fail Refused { code: 409 } }
+}
+/// Keeps a live job for longer.
+pub fn Book.extend(mut b: Book, lease: str, now: i64) fails { Refused } {
+    b.held(lease)?.live(now)?
+    for j in mut b.jobs { if j.holds(lease) { j.expires = .Some(now + LEASE_TIME) } }
+}
+
+pub fn Book.beat(mut b: Book, secret: str, what: Beat, lease: str, now: i64) fails { Refused } {
+    b.seen(secret, match what { .Busy => "busy", .Paused => "paused", .Fullscreen => "fullscreen" }, now)?
+    if lease == "" && what != .Busy { return }
+    b.extend(lease, now)?
+}
+
+pub fn Book.give_up(mut b: Book, secret: str, lease: str, now: i64) fails { Refused } {
+    b.seen(secret, "fail", now)?
+    b.held(lease)?.live(now)?
+    for j in mut b.jobs { if j.holds(lease) { j.status = "failed"; j.lease = .None } }
+}
+
+@derive(sql.Row)
+struct Cue { clip: str, created: i64 }
+/// Moves the live avatar hasn't made yet.
+pub struct Cues { list: Vec<Cue> }
+
+fn load_cues(tx: sql.Tx) -> Cues needs { sql.Db } fails { sql.Error } { Cues { list: tx.query_as<Cue>(sql"SELECT clip, created FROM cues ORDER BY id")? } }
+fn save_cues(tx: sql.Tx, cues: Cues) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"DELETE FROM cues")?
+    for c in cues.list {
+        let (clip, created) = (c.clip.clone(), c.created)
+        let _ = tx.exec(sql"INSERT INTO cues (clip, created) VALUES ($clip, $created)")?
+    }
+}
+pub fn Cues.ask(mut c: Cues, clip: str, now: i64) {
+    c.list.clear()
+    c.list.push(Cue { clip: clip.clone(), created: now })
+}
+pub fn Cues.take(mut c: Cues, now: i64) -> Option<str> {
+    let last = c.list.pop() ?? return .None
+    c.list.clear()
+    if now - last.created <= CUE_TIME { .Some(last.clip.clone()) } else { .None }
+}

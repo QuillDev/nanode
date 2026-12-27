@@ -46,6 +46,9 @@ fn Route.limit(r: Route) -> u64 { if r == .Output { 4_194_304 } else if r == .Fi
 pub struct Files { pub origin: str, pub host: str, pub page: str, pub script: str, pub icon: Vec<u8>, pub model: Vec<u8> }
 /// A renderer waiting for work.
 struct Held { support: queue.Support, request: u64, secret: str, tools: str, pipeline: bool, until: i64 }
+fn held(req: http.Request, files: Files, request: u64, now: i64) -> Held {
+    Held { support: if files.model.len() > 0 && req.header("X-Avatar") != .Some("0") { .WithAvatar } else { .FilesOnly }, request: request, pipeline: req.header("X-Pipeline") == .Some("3"), tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now + HOLD }
+}
 pub struct Live { ceremonies: Ceremonies, held: Vec<Held> }
 pub fn Live.new() -> Live { Live { ceremonies: Ceremonies { list: [] }, held: [] } }
 
@@ -77,15 +80,15 @@ struct OldKey { challenge: str, rpId: str, userVerification: str, timeout: i64 }
 @derive(std.Json)
 struct Prompt<T> { id: str, publicKey: T }
 
-/// Refuses a request on its head alone, or lets its body be read.
-fn check(route: Route, req: http.Request, files: Files) -> u16 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// Refuses a request on its head alone, or lets its body be read. The lookups take a cookie's secret.
+fn check(route: Route, req: http.Request, files: Files, owner: (str) -> bool fails E, computer: (str) -> bool fails E) -> u16 fails E {
     if req.header("Host") != .Some(files.host.clone()) { return 403 }
     if route.renders() && (req.header("X-Render-Client") != .Some("1") || req.header("Sec-Fetch-Site") != .Some("same-origin")) { return 403 }
     if req.method() is .Post && req.header("Origin") != .Some(files.origin.clone()) { return 403 }
     let size = std.num.parse_u64(req.header("Content-Length") ?? "0") ?? return 400
     if req.header("Transfer-Encoding").is_some() || size > route.limit() { return 413 }
-    if route.owner() && !signed_in(cookie(req, "__Host-session"), now())? { return 401 }
-    if route.renders() && route != .Hello && !queue.approved(cookie(req, "__Host-nanode"))? { return 403 }
+    if route.owner() && !owner(cookie(req, "__Host-session"))? { return 401 }
+    if route.renders() && route != .Hello && !computer(cookie(req, "__Host-nanode"))? { return 403 }
     if route == .Finish && size == 0 { return 400 }
     200
 }
@@ -103,6 +106,25 @@ fn gpu_of(req: http.Request) -> str {
     out
 }
 
+/// The published file a computer asked for, or none when its hash isn't one.
+fn tool_file(route: Route, req: http.Request) -> Option<str> {
+    if route == .Tools { return .Some("tools/catalog") }
+    let hash = req.header("X-Tool-Hash") ?? ""
+    if hash.len() != 64 { return .None }
+    for c in std.bytes.of_str(hash) { if std.enc.hex_nibble(c) is .None { return .None } }
+    .Some("tools/$hash.exe")
+}
+
+/// Which part of a file a request carries or wants.
+struct Part { offset: u64, total: u64, version: str }
+fn part_of(req: http.Request) -> Part fails { queue.Refused } {
+    Part {
+        offset: std.num.parse_u64(req.header("X-Offset") ?? "") ?? fail queue.Refused { code: 400 },
+        total: std.num.parse_u64(req.header("X-File-Size") ?? "0") ?? fail queue.Refused { code: 400 },
+        version: req.header("X-Source") ?? "",
+    }
+}
+
 fn render(route: Route, req: http.Request, files: Files) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error, std.os.Errno, queue.Refused, std.sys.IoError } {
     let secret = cookie(req, "__Host-nanode")
     let lease = lease_of(req)?
@@ -114,21 +136,14 @@ fn render(route: Route, req: http.Request, files: Files) -> http.Response needs 
             return if h.secret == "" { out } else { with_cookie(move out, "__Host-nanode", h.secret, 31_536_000) }
         }
         .Tools | .Tool => {
-            let path = "tools/catalog"
-            if route == .Tool {
-                let hash = req.header("X-Tool-Hash") ?? ""
-                if hash.len() != 64 { return plain(400) }
-                for c in std.bytes.of_str(hash) { if std.enc.hex_nibble(c) is .None { return plain(400) } }
-                path = "tools/$hash.exe"
-            }
+            let path = tool_file(route, req) ?? return plain(400)
             let size = std.sys.Fs.stat(path) ?? return plain(404)
             if size.len > (if route == .Tools { 16_384 } else { 67_108_864 }) { return plain(413) }
             return http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type("application/octet-stream")
         }
         .Input | .Output => {
-            let offset = std.num.parse_u64(req.header("X-Offset") ?? "") ?? fail queue.Refused { code: 400 }
-            let total = std.num.parse_u64(req.header("X-File-Size") ?? "0") ?? fail queue.Refused { code: 400 }
-            let data = queue.transfer(secret, lease, now(), offset, route == .Output, req.body_bytes(), total, req.header("X-Source") ?? "")?
+            let part = part_of(req)?
+            let data = queue.transfer(secret, lease, now(), part.offset, route == .Output, req.body_bytes(), part.total, part.version)?
             return http.Response.bytes(200, data).with_content_type("application/octet-stream").with_header("X-Growing-Upload", "1")
         }
         .Model => return http.Response.bytes(200, files.model.clone()).with_content_type("application/octet-stream"),
@@ -190,11 +205,14 @@ fn page(route: Route, req: http.Request, files: Files, live: std.sync.Shared<std
         .Logout => { sign_out(session)?; with_cookie(plain(200), "__Host-session", "", 0) }
         .Unpair => { if !queue.forget(id)? { fail refuse("That computer is no longer paired.") }; plain(200) }
         _ => {
-            if !queue.approve(std.text.ascii_upper_str(std.text.trim(id)), now())? { fail refuse("No active request for that ID. Check the computer.") }
+            if !queue.approve(shown_id(id), now())? { fail refuse("No active request for that ID. Check the computer.") }
             plain(200)
         }
     }
 }
+
+/// An ID as the PC shows it, however it was typed.
+fn shown_id(id: str) -> str { std.text.ascii_upper_str(std.text.trim(id)).clone() }
 
 /// The host without its port, which is what a passkey belongs to.
 fn host_name(host: str) -> str { host.split(":")[0].clone() }
@@ -206,7 +224,7 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
 
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
         if meta.match_status != 200 { return .Reply(plain(404)) }
-        let code = try { check(ROUTES[meta.route_id.to_u64()].2, req, files)? } catch { _ => 500 }
+        let code = try { check(ROUTES[meta.route_id.to_u64()].2, req, files, { s => signed_in(s, now())? }, { s => queue.approved(s)? })? } catch { _ => 500 }
         if code == 200 { .Proceed } else { .Reply(plain(code)) }
     }
 
@@ -214,7 +232,7 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         if meta.match_status != 200 { return .Reply(plain(404)) }
         let route = ROUTES[meta.route_id.to_u64()].2
         if route == .Next {
-            live.with_mutex { mut l => l.held.push(Held { support: if files.model.len() > 0 && req.header("X-Avatar") != .Some("0") { .WithAvatar } else { .FilesOnly }, request: meta.request_id, pipeline: req.header("X-Pipeline") == .Some("3"), tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now() + HOLD }) }
+            live.with_mutex { mut l => l.held.push(held(req, files, meta.request_id, now())) }
             return .Pull { head: http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok() }
         }
         .Reply(try { if route.renders() { render(route, req, files)? } else { page(route, req, files, live)? } } catch {

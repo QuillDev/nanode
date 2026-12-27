@@ -9,41 +9,32 @@ fn signed_fixture(seed: [u8; 32], generation: u64, tool: Tool) -> Vec<u8> {
 }
 
 test "only the pinned publisher's current approved bytes can run" {
-    provide { std.sys.MemFs } {
-        let key = std.crypto.ed25519_public([7; 32])
-        let tool = Tool { name: "probe", sha256: std.enc.hex_32(std.crypto.sha256(b"original")) }
-        let current = signed_fixture([7; 32], 2, tool)
-        std.sys.Fs.make_dir_all("tools/managed")?
-        std.sys.write_text(tool.path("tools"), "original")?
-        assert candidate("tools", key, current) is .Some(_)
-        std.sys.Fs.write("tools/catalog", current)?
-        assert resolve("tools", "probe") is .None
-        std.sys.write_text("tools/publisher.hex", std.enc.hex_32(key))?
-        assert resolve("tools", "probe") == .Some(tool.path("tools"))
-        assert resolve("tools", "other") is .None
-        std.sys.write_text(tool.path("tools"), "modified")?
-        assert resolve("tools", "probe") is .None
-        assert candidate("tools", key, signed_fixture([7; 32], 1, tool)) is .None
-        assert candidate("tools", key, signed_fixture([8; 32], 3, tool)) is .None
-        tool.name = "other"
-        assert candidate("tools", key, signed_fixture([7; 32], 2, tool)) is .None
-        assert candidate("tools", key, signed_fixture([7; 32], 3, tool)) is .Some(_)
-        tool.name = "../bad"
-        assert candidate("tools", key, signed_fixture([7; 32], 3, tool)) is .None
-        current[0] = current[0] ^ 1
-        assert verified(key, current) is .None
-    }
+    let key = std.crypto.ed25519_public([7; 32])
+    let pin = std.enc.hex_32(key)
+    let original = std.bytes.of_str("original")
+    let tool = Tool { name: "probe", sha256: std.enc.hex_32(std.crypto.sha256(original)) }
+    let current = signed_fixture([7; 32], 2, tool)
+    assert newer(key, current, .None) is .Some(_)
+    assert approved("probe", "", current, { _ => original.clone() }) is .None
+    let found = approved("probe", pin, current, { _ => original.clone() }) ?? { assert false; return }
+    assert found.sha256 == tool.sha256
+    assert approved("other", pin, current, { _ => original.clone() }) is .None
+    assert approved("probe", pin, current, { _ => std.bytes.of_str("modified") }) is .None
+    assert newer(key, signed_fixture([7; 32], 1, tool), .Some(current.clone())) is .None
+    assert newer(key, signed_fixture([8; 32], 3, tool), .Some(current.clone())) is .None
+    tool.name = "other"
+    assert newer(key, signed_fixture([7; 32], 2, tool), .Some(current.clone())) is .None
+    assert newer(key, signed_fixture([7; 32], 3, tool), .Some(current.clone())) is .Some(_)
+    tool.name = "../bad"
+    assert newer(key, signed_fixture([7; 32], 3, tool), .Some(current.clone())) is .None
+    current[0] = current[0] ^ 1
+    assert verified(key, current) is .None
 }
 
 test "history persists job outcomes in order and keeps only recent events" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
-        std.sys.Fs.create_dir("pc")?
-        let board = std.sync.Shared.new_mutex(Board { events: Vec.filled(200, Event { time: "", text: "old" }) })
-        defer std.sync.Shared.release_mutex(move board)
-        record(board, "pc", "started")
-        record(board, "pc", "finished")
-        let events = history("pc")
-        assert events.len() == 200 && events[198].text == "started" && events[199].text == "finished"
-        assert events[199].time != ""
-    }
+    let b = Board { events: Vec.filled(200, Event { time: "", text: "old" }) }
+    let _ = b.log(std.time.Timestamp { ns: 0 }, "started")
+    let events = read_events(b.log(std.time.Timestamp { ns: 1_000_000_000 }, "finished"))
+    assert events.len() == 200 && events[197].text == "old" && events[198].text == "started" && events[199].text == "finished"
+    assert events[199].time == "1970-01-01 00:00:01"
 }

@@ -1,80 +1,88 @@
 namespace server
 
 const PAGE_ORIGIN: str = "https://render.example.org"
+const LEASE: str = "0123456789abcdef0123456789abcdef0123456789abcdef"
 
 fn ask(path: str, cookie: str, origin: str) -> http.TestReq {
     http.TestReq.post(path).host("render.example.org").header("Origin", origin).header("Cookie", cookie)
         .header("X-Render-Client", "1").header("Sec-Fetch-Site", "same-origin").body_text("")
 }
+/// The request a server reads off the wire.
+fn arrived(sent: http.TestReq) -> http.Request fails { queue.Refused } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(sent.to_http1_bytes() ?? [])
+    let scan: u64 = 0
+    let .Whole { req } = http.next_request(rx.view_of(), mut scan, MOST_RENDER) else { fail queue.Refused { code: 400 } }
+    http.Request.from_wire(req, move rx)
+}
+fn route_of(req: http.Request) -> Route fails { queue.Refused } {
+    for r in ROUTES { if std.bytes.of_str(r.1).view_of() == req.path() && std.text.show(r.0) == std.text.show(req.method()) { return r.2 } }
+    fail queue.Refused { code: 404 }
+}
+fn site(move model: Vec<u8>) -> Files { Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: model } }
+/// The status a request's head gets, when "signed-in" is the owner's session.
+fn head(b: queue.Book, sent: http.TestReq) -> u16 fails { queue.Refused } {
+    let req = arrived(sent)?
+    let k = Keyring { passkeys: [], links: [], sessions: [Ticket { digest: queue.digest("signed-in"), expires: 9_999_999_999 }] }
+    check(route_of(req)?, req, site([]), { s => k.signed_in(s, 1000) }, { s => b.approved(s) })
+}
+fn file_job(id: i64, clip: str) -> queue.Work { queue.Work { id: id, clip: clip.clone(), frame: .None, status: "queued", attempts: 0, lease: .None, expires: .None, device: .None } }
 
 test "strangers can't pair, unpair, look or take work" {
-    let live = std.sync.Shared.new_mutex(Live.new())
-    defer std.sync.Shared.release_mutex(move live)
-    let files = Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: [1, 2, 3] }
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.MemFs, sql.sqlite.Memory } {
-        queue.prepare()?
-        prepare()?
-        provide { Web(files, live) } {
-            let web = http.TestServer.new()?
-            let pc = queue.hello("", now())?
-            let mine = "__Host-nanode=${pc.secret}"
-            let _ = queue.add("hop", .None)?
-            let claim = "{\"id\":\"${pc.id}\"}"
-            assert web.call(ask("/api/pair", "", PAGE_ORIGIN).body_text(claim)).status == 401
-            assert web.call(ask("/api/unpair", "", PAGE_ORIGIN).body_text("{}")).status == 401
-            assert web.call(http.TestReq.get("/api/state").host("render.example.org")).status == 401
-            assert web.call(ask("/render/v1/next", mine, PAGE_ORIGIN)).status == 403
-            assert web.call(ask("/render/v1/tools", mine, PAGE_ORIGIN)).status == 403
-            assert web.call(ask("/render/v1/tool", mine, PAGE_ORIGIN)).status == 403
-            queue.cue("wave", now())?
-            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).status == 403
-            assert !queue.approved(pc.secret)?
+    let b = queue.Book { devices: [], jobs: [file_job(1, "hop")] }
+    let pc = b.hello("", 1000, "pc", "0123456789AB")?
+    let mine = "__Host-nanode=${pc.secret}"
+    let claim = "{\"id\":\" ${std.text.ascii_lower_str(pc.id)}\"}"
+    assert head(b, ask("/api/pair", "", PAGE_ORIGIN).body_text(claim))? == 401
+    assert head(b, ask("/api/unpair", "", PAGE_ORIGIN).body_text("{}"))? == 401
+    assert head(b, http.TestReq.get("/api/state").host("render.example.org"))? == 401
+    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool", "/api/cue"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 403 }
 
-            let session = "signed-in"
-            let d = queue.digest(session)
-            let _ = sql"INSERT INTO sessions (digest, expires) VALUES ($d, 9999999999)".exec()?
-            let owner = "__Host-session=$session"
-            assert web.call(ask("/api/pair", owner, "https://evil.example.org").body_text(claim)).status == 403
-            assert !queue.approved(pc.secret)?
-            assert web.call(ask("/api/pair", owner, PAGE_ORIGIN).body_text(claim)).status == 200
-            assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).body_text()? == "\"wave\""
-            std.sys.Fs.create_dir("tools")?
-            std.sys.write_text("tools/catalog", "signed")?
-            let digest = std.enc.hex_32(std.crypto.sha256(b"bytes"))
-            std.sys.write_text("tools/$digest.exe", "bytes")?
-            assert web.call(ask("/render/v1/tools", mine, PAGE_ORIGIN)).body_text()? == "signed"
-            assert web.call(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", "../bad")).status == 400
-            assert web.call(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", digest)).body_text()? == "bytes"
-            let job = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN))
-            assert job.status == 200 && job.body_text()?.contains("\"clip\":\"hop\"")
-        }
-    }
+    let owner = "__Host-session=signed-in"
+    assert head(b, ask("/api/pair", owner, "https://evil.example.org").body_text(claim))? == 403
+    let pair = ask("/api/pair", owner, PAGE_ORIGIN).body_text(claim)
+    assert head(b, pair)? == 200
+    let body = std.json.decode_bytes<std.json.Value>(arrived(pair)?.body_bytes())?
+    assert b.approve(shown_id(text_field(body, "id")), 1000)
+    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool", "/api/cue"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 200 }
+
+    let digest = std.enc.hex_32(std.crypto.sha256(b"bytes"))
+    assert tool_file(.Tools, arrived(ask("/render/v1/tools", mine, PAGE_ORIGIN))?) == .Some("tools/catalog")
+    assert tool_file(.Tool, arrived(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", "../bad"))?) is .None
+    assert tool_file(.Tool, arrived(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", digest))?) == .Some("tools/$digest.exe")
+    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN))?, site([1, 2, 3]), 1, 1000)
+    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline, h.support)?
+    assert std.json.encode(job).contains("\"clip\":\"hop\"")
 }
 
 test "a paired tool downloads the source and returns its file in blocks" {
-    let live = std.sync.Shared.new_mutex(Live.new())
-    defer std.sync.Shared.release_mutex(move live)
-    let files = Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: [] }
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.MemFs, sql.sqlite.Memory } {
-        queue.prepare()?
-        std.sys.Fs.create_dir("worker-state")?
-        std.sys.write_text("scene", "source")?
-        let id = queue.submit("cycles", "scene")?
-        let pc = queue.hello("", now())?
-        let mine = "__Host-nanode=${pc.secret}"
-        assert queue.approve(pc.id, now())?
-        provide { Web(files, live) } {
-            let web = http.TestServer.new()?
-            let response = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))
-            let job = std.json.decode<queue.Job>(response.body_text()?)?
-            assert job.id == id
-            let input = "/render/v1/input"
-            let output = "/render/v1/output"
-            assert web.call(ask(input, "", PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0")).status == 403
-            assert web.call(ask(input, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0")).body_text()? == "source"
-            assert web.call(ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0").body_text("abc")).status == 200
-            assert web.call(ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "3")).status == 200
-            assert queue.completed(id)? && std.sys.Fs.read_text(queue.output(id))? == "abc"
-        }
-    }
+    let b = queue.Book { devices: [], jobs: [file_job(1, "gpu:cycles")] }
+    let pc = b.hello("", 1000, "pc", "0123456789AB")?
+    let mine = "__Host-nanode=${pc.secret}"
+    assert b.approve(pc.id, 1000)
+    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))?, site([]), 1, 1000)
+    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline, h.support)? ?? { assert false; return }
+    assert job.id == 1
+    let input = "/render/v1/input"
+    let output = "/render/v1/output"
+    assert head(b, ask(input, "", PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0"))? == 403
+
+    let get = ask(input, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0")
+    assert head(b, get)? == 200 && lease_of(arrived(get)?)? == job.lease
+    let part = part_of(arrived(get)?)?
+    let source = std.sys.Stat { kind: .File, len: 6, modified: std.time.Timestamp { ns: 0 }, inode: 1 }
+    assert queue.send(job.id, "scene", source, part.offset, part.version)? is .Block { len: 6 }
+
+    let put = ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0").body_text("abc")
+    assert head(b, put)? == 200
+    let req = arrived(put)?
+    let part = part_of(req)?
+    let work = b.file_job(pc.secret, lease_of(req)?, 1001, part.offset, req.body_bytes().len())?
+    let empty = queue.Received { bytes: 0, expected: 0, block: .None, file: 0 }
+    assert queue.receive(work, empty, part.offset, req.body_bytes(), part.total, part.version, { => [] })? == .Write { first: true, size: 0, bytes: 3 }
+
+    let end = arrived(ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "3"))?
+    let part = part_of(end)?
+    let whole = queue.Received { bytes: 3, expected: 0, block: .None, file: 3 }
+    assert queue.receive(work, whole, part.offset, end.body_bytes(), part.total, part.version, { => [] })? == .Sealed
 }

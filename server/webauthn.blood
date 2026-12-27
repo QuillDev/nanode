@@ -63,9 +63,10 @@ priv fn read_auth_data(raw: [u8], host: str) -> AuthData fails { Refused } {
         let key_at = 55 + (raw[53].to_u64() << 8 | raw[54].to_u64())
         if raw.len < key_at { fail refuse("credential id truncated") }
         // Extensions may follow the key, so only the key's own bytes are kept.
-        let doc = cbor.Doc.parse_with(raw[key_at..], cbor.Options { allow_trailing: true, ..strict_cbor() }) ?? fail refuse("malformed credential public key")
+        let doc = cbor.Decoder.new(raw[key_at..], strict_cbor()) ?? fail refuse("malformed credential public key")
+        doc.skip(raw[key_at..]) ?? fail refuse("malformed credential public key")
         out.id.push_bytes(raw[55..key_at])
-        out.cose_key.push_bytes(raw[key_at..key_at + doc.consumed_bytes()])
+        out.cose_key.push_bytes(raw[key_at..key_at + doc.at()])
     }
     if !std.crypto.ct_eq(raw[0..32], std.crypto.sha256(std.bytes.of_str(host))) { fail refuse("RP ID mismatch") }
     if (out.flags & PRESENT) == 0 { fail refuse("user not present") }
@@ -73,24 +74,41 @@ priv fn read_auth_data(raw: [u8], host: str) -> AuthData fails { Refused } {
     out
 }
 
-priv fn number_at(entries: Vec<cbor.MapEntry>, key: i64) -> Option<i64> {
-    for e in entries { if e.key.as_i64() == .Some(key) { return e.value.as_i64() } }
+priv enum Key { Number { n: i64 }, Text { t: str } }
+
+/// A decoder standing at a key's value in a map that `cbor.validate` has accepted.
+priv fn value_at(raw: [u8], key: Key) -> Option<cbor.Decoder> {
+    let d = cbor.Decoder.new(raw, strict_cbor()) ?? return .None
+    let pairs = (d.map(raw) ?? return .None) ?? return .None
+    for _ in 0..pairs {
+        let at = d
+        let found = match key {
+            .Number { n } => { let got: Option<i64> = try at.i64(raw); got is .Some(g) && g == n }
+            .Text { t } => { let got: Option<str> = try at.text(raw); got is .Some(g) && g == t }
+        }
+        d.skip(raw) ?? return .None
+        if found { return .Some(d) }
+        d.skip(raw) ?? return .None
+    }
     .None
 }
-
-priv fn bytes_at(entries: Vec<cbor.MapEntry>, key: i64) -> Vec<u8> {
-    for e in entries { if e.key.as_i64() == .Some(key) { return if e.value is .Bytes { v } { v.clone() } else { [] } } }
-    []
+priv fn number_at(raw: [u8], key: i64) -> Option<i64> {
+    let d = value_at(raw, .Number { n: key }) ?? return .None
+    .Some(d.i64(raw) ?? return .None)
+}
+priv fn bytes_at(raw: [u8], key: Key) -> Option<Vec<u8>> {
+    let d = value_at(raw, key) ?? return .None
+    .Some(d.bytes(raw) ?? return .None)
 }
 
 priv fn read_key(cose: [u8]) -> PublicKey fails { Refused } {
-    let value = cbor.decode_with(cose, strict_cbor()) ?? fail refuse("malformed stored key")
-    let .Map { entries } = value else { fail refuse("credential public key is not a COSE map") }
-    let kind = number_at(entries, 1)
-    let algorithm = number_at(entries, 3)
-    if algorithm == .Some(-7) && kind == .Some(2) && number_at(entries, -1) == .Some(1) {
-        let x = bytes_at(entries, -2)
-        let y = bytes_at(entries, -3)
+    cbor.validate(cose, strict_cbor()) ?? fail refuse("malformed stored key")
+    if cose.len == 0 || cose[0] >> 5 != 5 { fail refuse("credential public key is not a COSE map") }
+    let kind = number_at(cose, 1)
+    let algorithm = number_at(cose, 3)
+    if algorithm == .Some(-7) && kind == .Some(2) && number_at(cose, -1) == .Some(1) {
+        let x = bytes_at(cose, .Number { n: -2 }) ?? []
+        let y = bytes_at(cose, .Number { n: -3 }) ?? []
         if x.len() != 32 || y.len() != 32 { fail refuse("bad EC2 key") }
         let point: Vec<u8> = [0x04]
         point.push_bytes(x)
@@ -99,8 +117,8 @@ priv fn read_key(cose: [u8]) -> PublicKey fails { Refused } {
         return .Ec { point }
     }
     if algorithm == .Some(-257) && kind == .Some(3) {
-        let n = bytes_at(entries, -1)
-        let e = bytes_at(entries, -2)
+        let n = bytes_at(cose, .Number { n: -1 }) ?? []
+        let e = bytes_at(cose, .Number { n: -2 }) ?? []
         if !tls.rsa_key_ok(n, e) { fail refuse("bad RSA key") }
         return .Rsa { n, e }
     }
@@ -110,8 +128,8 @@ priv fn read_key(cose: [u8]) -> PublicKey fails { Refused } {
 /// Checks a new passkey and returns what to store.
 pub fn verify_registration(client_data: [u8], attestation: [u8], want: Expected) -> Registered fails { Refused } {
     check_client_data(client_data, "webauthn.create", want)?
-    let object = cbor.decode_with(attestation, strict_cbor()) ?? fail refuse("attestation object is not CBOR")
-    let .Some(.Bytes { v: raw }) = object.get_text("authData") else { fail refuse("attestation object has no authenticator data") }
+    cbor.validate(attestation, strict_cbor()) ?? fail refuse("attestation object is not CBOR")
+    let .Some(raw) = bytes_at(attestation, .Text { t: "authData" }) else { fail refuse("attestation object has no authenticator data") }
     let data = read_auth_data(raw, want.host)?
     if (data.flags & ATTESTED) == 0 { fail refuse("no attested credential") }
     let _ = read_key(data.cose_key)?

@@ -1,213 +1,208 @@
 namespace queue
 
+const LETTERS: str = "0123456789AB"
+
+fn code(r: Result<(), Refused>) -> u16 { match r { .Ok(_) => 200, .Err(e) => e.code } }
 /// The status a refused request gets, or 200.
-fn next_code(secret: str, now: i64) -> u16 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
-    try { let _ = next(secret, now)?; 200 } catch { Refused { code } => code, _ => ? }
+fn next_code(mut b: Book, secret: str, now: i64) -> u16 { code(try { let _ = b.next(secret, now, "unused")? }) }
+fn beat_code(mut b: Book, secret: str, lease: str, now: i64) -> u16 { code(try b.beat(secret, .Busy, lease, now)) }
+
+fn waiting_job(id: i64, clip: str) -> Work { Work { id: id, clip: clip.clone(), frame: .None, status: "queued", attempts: 0, lease: .None, expires: .None, device: .None } }
+/// A queue whose one computer, holding the secret "pc", is paired.
+fn paired(move jobs: Vec<Work>) -> Book {
+    Book { devices: [Device { digest: digest("pc"), id: "0123-4567-89AB", created: 1000, approved: 1, last_seen: .None, state: .None, gpu: .None }], jobs: jobs }
 }
-fn beat_code(secret: str, lease: str, now: i64) -> u16 needs { sql.Db } fails { sql.Error } {
-    try { beat(secret, .Busy, lease, now)?; 200 } catch { Refused { code } => code, _ => ? }
+
+/// What `transfer` keeps for one job: its file, and the size recorded for each range.
+struct Disk { file: Vec<u8> = [], bytes: u64 = 0, blocks: Vec<(u64, i64)> = [], done: bool = false }
+/// Uploads one range as `transfer` does, on plain data. Gives the status.
+fn upload(mut b: Book, mut d: Disk, lease: str, now: i64, offset: u64, data: [u8], total: u64 = 0, version: str = "") -> u16 {
+    let got = Received { bytes: d.bytes, expected: 0, block: .None, file: d.file.len() }
+    for x in d.blocks {
+        if x.1 > got.expected || got.expected == 0 { got.expected = x.1 }
+        if x.0 == offset { got.block = .Some(x.1) }
+    }
+    let file = d.file.clone()
+    let step: Result<Receive, Refused> = try {
+        let job = b.file_job("pc", lease, now, offset, data.len())?
+        receive(job, got, offset, data, total, version, { => file.slice(offset, offset + data.len()) })?
+    }
+    match step {
+        .Err(e) => return e.code,
+        .Ok(.Kept) => {}
+        .Ok(.Sealed) => { d.blocks.clear(); d.done = true }
+        .Ok(.Write { first, size, bytes }) => {
+            if first { d.file.clear() }
+            while d.file.len() < offset + data.len() { d.file.push(0) }
+            for i in 0..data.len() { d.file[offset + i] = data[i] }
+            d.bytes = bytes
+            if size != 0 { d.blocks.retain({ x => x.0 != offset }); d.blocks.push((offset, size)) }
+        }
+    }
+    200
 }
 
 test "only the approved computer gets work, and revoking it returns the job" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let one = hello("", 1000)?
-        let two = hello("", 1000)?
-        let _ = add("twirl", .None)?
-        assert !approved(one.secret)?
-        assert next_code(one.secret, 1000)? == 403
-        assert approve(one.id, 1001)?
-        assert next_code(two.secret, 1002)? == 403
-        let .Some(job) = next(one.secret, 1002)? else { assert false; return }
-        assert next(one.secret, 1003)? is .None
-        revoke()?
-        assert beat_code(one.secret, job.lease, 1004)? == 403
-        let new = hello("", 1005)?
-        assert approve(new.id, 1005)?
-        let .Some(again) = next(new.secret, 1006)? else { assert false; return }
-        assert again.id == job.id && again.lease != job.lease
-    }
+    let b = Book { devices: [], jobs: [waiting_job(1, "twirl")] }
+    let one = b.hello("", 1000, "one", LETTERS)?
+    let two = b.hello("", 1000, "two", "BA9876543210")?
+    assert !b.approved(one.secret)
+    assert next_code(mut b, one.secret, 1000) == 403
+    assert b.approve(one.id, 1001)
+    assert b.approved(one.secret) && !b.approved(two.secret)
+    assert next_code(mut b, two.secret, 1002) == 403
+    let job = b.next(one.secret, 1002, "first")? ?? { assert false; return }
+    assert b.next(one.secret, 1003, "second")? is .None
+    b.revoke()
+    assert beat_code(mut b, one.secret, job.lease, 1004) == 403
+    let new = b.hello("", 1005, "new", LETTERS)?
+    assert b.approve(new.id, 1005)
+    let again = b.next(new.secret, 1006, "third")? ?? { assert false; return }
+    assert again.id == job.id && again.lease == "third"
+    assert beat_code(mut b, new.secret, job.lease, 1007) == 409
 }
 
 test "a pairing ID expires on time, however often it is asked for" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let pc = hello("", 1000)?
-        assert hello(pc.secret, 1599)?.id == pc.id
-        assert !approve(pc.id, 1600)?
-        assert hello(pc.secret, 1600)?.id != pc.id
-    }
+    let b = Book { devices: [], jobs: [] }
+    let pc = b.hello("", 1000, "one", LETTERS)?
+    assert pc.id == "0123-4567-89AB" && pc.secret == "one" && !pc.paired
+    assert b.hello(pc.secret, 1599, "two", "BA9876543210")?.id == pc.id
+    assert !b.approve(pc.id, 1600)
+    assert b.hello(pc.secret, 1600, "two", "BA9876543210")?.id != pc.id
 }
 
 test "a lease that ran out can't deliver, and the third loss fails the job" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let pc = hello("", 0)?
-        assert approve(pc.id, 1)?
-        let _ = add("hop", .None)?
-        for i in 0..3i64 {
-            let .Some(job) = next(pc.secret, i * 100)? else { assert false; return }
-            assert beat_code(pc.secret, job.lease, i * 100 + LEASE_TIME)? == 409
-        }
-        assert next(pc.secret, 300)? is .None
-        assert sql"SELECT count(*) FROM jobs WHERE status = 'failed'".scalar<i64>()? == 1
+    let b = paired([waiting_job(1, "hop")])
+    for i in 0..3i64 {
+        let job = b.next("pc", i * 100, "lease-$i")? ?? { assert false; return }
+        assert beat_code(mut b, "pc", job.lease, i * 100 + LEASE_TIME) == 409
     }
+    assert b.next("pc", 300, "late")? is .None
+    assert b.jobs[0].status == "failed"
 }
 
 test "a move is made once, the newest wins, and a late one is dropped" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        cue("hop", 1000)?
-        cue("wave", 1001)?
-        assert take_cue(1002)? == .Some("wave")
-        assert take_cue(1002)? is .None
-        cue("hop", 1000)?
-        assert take_cue(1000 + CUE_TIME + 1)? is .None
-    }
+    let c = Cues { list: [] }
+    c.ask("hop", 1000)
+    c.ask("wave", 1001)
+    assert c.take(1002) == .Some("wave")
+    assert c.take(1002) is .None
+    c.ask("hop", 1000)
+    assert c.take(1000 + CUE_TIME + 1) is .None
 }
 
 test "a file job waits for its tool and only its current lease can return a complete file" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
-        prepare()?
-        std.sys.Fs.create_dir("worker-state")?
-        std.sys.Fs.write("source", [1, 2, 3])?
-        let pc = hello("", 1000)?
-        assert approve(pc.id, 1001)?
-        let id = submit("upscale", "source")?
-        assert !waiting(pc.secret, 1002)?
-        assert next(pc.secret, 1002, ",gpu:upscale2,")? is .None
-        let tools = ",gpu:upscale,"
-        assert waiting(pc.secret, 1002, tools)?
-        let old = next(pc.secret, 1002, tools)? ?? { assert false; return }
-        assert old.id == id && old.clip == "gpu:upscale"
-        assert transfer(pc.secret, old.lease, 1003, 1, false, [])? == [2, 3]
-        let _ = transfer(pc.secret, old.lease, 1004, 0, true, [9])?
-        let job = next(pc.secret, 1100, tools)? ?? { assert false; return }
-        let stale: Option<Vec<u8>> = try transfer(pc.secret, old.lease, 1101, 1, true, [])
-        let short: Option<Vec<u8>> = try transfer(pc.secret, job.lease, 1101, 1, true, [])
-        assert stale is .None && short is .None && !completed(id)?
-        let _ = transfer(pc.secret, job.lease, 1102, 0, true, [4, 5])?
-        let _ = transfer(pc.secret, job.lease, 1103, 2, true, [6])?
-        let _ = transfer(pc.secret, job.lease, 1104, 3, true, [])?
-        assert completed(id)? && std.sys.Fs.read(output(id))? == [4, 5, 6]
-    }
+    let b = paired([waiting_job(1, "gpu:upscale")])
+    assert !b.waiting("pc", 1002)
+    assert b.next("pc", 1002, "x", ",gpu:upscale2,")? is .None
+    let tools = ",gpu:upscale,"
+    assert b.waiting("pc", 1002, tools)
+    let old = b.next("pc", 1002, "old", tools)? ?? { assert false; return }
+    assert old.id == 1 && old.clip == "gpu:upscale"
+    let source = std.sys.Stat { kind: .File, len: 3, modified: std.time.Timestamp { ns: 0 }, inode: 1 }
+    assert send(1, "source", source, 1, "")? is .Block { len: 2 }
+    let d = Disk {}
+    assert upload(mut b, mut d, old.lease, 1004, 0, [9]) == 200
+    let job = b.next("pc", 1100, "new", tools)? ?? { assert false; return }
+    // A new lease starts its file again.
+    d = Disk {}
+    assert upload(mut b, mut d, old.lease, 1101, 1, []) == 409
+    assert upload(mut b, mut d, job.lease, 1101, 1, []) == 409
+    assert !d.done
+    assert upload(mut b, mut d, job.lease, 1102, 0, [4, 5]) == 200
+    assert upload(mut b, mut d, job.lease, 1103, 2, [6]) == 200
+    assert upload(mut b, mut d, job.lease, 1104, 3, []) == 200
+    assert d.done && d.file == [4, 5, 6]
 }
 
 test "parallel upload accepts an early tail but not gaps, conflicting retries or a changed source" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
-        prepare()?
-        std.sys.Fs.create_dir("worker-state")?
-        std.sys.Fs.write("source", [1])?
-        let pc = hello("", 1000)?
-        assert approve(pc.id, 1001)?
-        let id = submit("probe", "source")?
-        let job = next(pc.secret, 1002, ",gpu:probe,")? ?? { assert false; return }
-        let key = job.lease.clone()
-        let meta = std.json.decode_bytes<Source>(transfer(pc.secret, key, 1003, 0, false, [], 0, "probe")?.view_of())?
-        assert meta.name == "source" && meta.size == 1 && transfer(pc.secret, key, 1003, 0, false, [], 0, meta.tag)? == [1]
-        std.sys.Fs.write("source", [1, 2])?
-        let changed: Option<Vec<u8>> = try transfer(pc.secret, key, 1004, 0, false, [], 0, meta.tag)
-        assert changed is .None
-        let size = BLOCK + 1
-        let _ = transfer(pc.secret, key, 1005, BLOCK, true, [9], size)?
-        let _ = transfer(pc.secret, key, 1005, BLOCK, true, [9], size)?
-        let conflict: Option<Vec<u8>> = try transfer(pc.secret, key, 1005, BLOCK, true, [8], size)
-        let gap: Option<Vec<u8>> = try transfer(pc.secret, key, 1005, size, true, [], size)
-        assert conflict is .None && gap is .None && !completed(id)?
-        let first: Vec<u8> = Vec.filled(BLOCK, 7)
-        let _ = transfer(pc.secret, key, 1006, 0, true, first.view_of(), size)?
-        let _ = transfer(pc.secret, key, 1007, size, true, [], size)?
-        first.push(9)
-        assert completed(id)? && std.sys.Fs.read(output(id))? == first
-    }
+    let source = std.sys.Stat { kind: .File, len: 1, modified: std.time.Timestamp { ns: 0 }, inode: 1 }
+    let .About { source: meta } = send(1, "films/source", source, 0, "probe")? else { assert false; return }
+    assert meta.name == "source" && meta.size == 1
+    assert send(1, "films/source", source, 0, meta.tag)? is .Block { len: 1 }
+    source.len = 2
+    let changed: Option<Send> = try send(1, "films/source", source, 0, meta.tag)
+    assert changed is .None
+
+    let b = paired([waiting_job(1, "gpu:probe")])
+    let key = (b.next("pc", 1002, "key", ",gpu:probe,")? ?? { assert false; return }).lease.clone()
+    let d = Disk {}
+    let size = BLOCK + 1
+    assert upload(mut b, mut d, key, 1005, BLOCK, [9], size) == 200
+    assert upload(mut b, mut d, key, 1005, BLOCK, [9], size) == 200
+    assert upload(mut b, mut d, key, 1005, BLOCK, [8], size) == 409
+    assert upload(mut b, mut d, key, 1005, size, [], size) == 409
+    assert !d.done
+    let first: Vec<u8> = Vec.filled(BLOCK, 7)
+    assert upload(mut b, mut d, key, 1006, 0, first.view_of(), size) == 200
+    assert upload(mut b, mut d, key, 1007, size, [], size) == 200
+    first.push(9)
+    assert d.done && d.file == first
 }
 
 test "a pipeline can overlap three file jobs without handing out an avatar or a fourth job" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let pc = hello("", 1000)?
-        assert approve(pc.id, 1000)?
-        let tools = ",hop,gpu:cycles,"
-        let a = submit("cycles", "a")?
-        let _ = add("hop", .None)?
-        let b = submit("cycles", "b")?
-        let c = submit("cycles", "c")?
-        let d = submit("cycles", "d")?
-        let one = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
-        assert one.id == a && next(pc.secret, 1001, tools)? is .None
-        assert waiting(pc.secret, 1001, tools, true)?
-        let two = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
-        let three = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
-        assert two.id == b && three.id == c
-        assert !waiting(pc.secret, 1001, tools, true)? && next(pc.secret, 1001, tools, true)? is .None
-        give_up(pc.secret, two.lease, 1002)?
-        let four = next(pc.secret, 1003, tools, true)? ?? { assert false; return }
-        assert four.id == d
-        beat(pc.secret, .Busy, one.lease, 1004)?
-        beat(pc.secret, .Busy, three.lease, 1004)?
-    }
+    let b = paired([waiting_job(1, "gpu:cycles"), waiting_job(2, "hop"), waiting_job(3, "gpu:cycles"), waiting_job(4, "gpu:cycles"), waiting_job(5, "gpu:cycles")])
+    let tools = ",hop,gpu:cycles,"
+    let one = b.next("pc", 1001, "one", tools, true)? ?? { assert false; return }
+    assert one.id == 1 && b.next("pc", 1001, "x", tools)? is .None
+    assert b.waiting("pc", 1001, tools, true)
+    let two = b.next("pc", 1001, "two", tools, true)? ?? { assert false; return }
+    let three = b.next("pc", 1001, "three", tools, true)? ?? { assert false; return }
+    assert two.id == 3 && three.id == 4
+    assert !b.waiting("pc", 1001, tools, true) && b.next("pc", 1001, "x", tools, true)? is .None
+    b.give_up("pc", two.lease, 1002)?
+    let four = b.next("pc", 1003, "four", tools, true)? ?? { assert false; return }
+    assert four.id == 5
+    assert beat_code(mut b, "pc", one.lease, 1004) == 200
+    assert beat_code(mut b, "pc", three.lease, 1004) == 200
 }
 
 test "a growing encode stays private until its patched header and tail are complete" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
-        prepare()?
-        std.sys.Fs.create_dir("worker-state")?
-        let pc = hello("", 1000)?
-        assert approve(pc.id, 1001)?
-        let id = submit("av1-1080p", "source")?
-        let j = next(pc.secret, 1002, ",gpu:av1-1080p,")? ?? { assert false; return }
-        let data: Vec<u8> = Vec.filled(BLOCK, 7)
-        for _ in 0..2 { let _ = transfer(pc.secret, j.lease, 1003, 0, true, data.view_of(), 0, "growing")? }
-        assert !completed(id)?
-        let size = BLOCK + 1
-        let gap: Option<Vec<u8>> = try transfer(pc.secret, j.lease, 1004, size, true, [], size)
-        assert gap is .None
-        data[0] = 5
-        let _ = transfer(pc.secret, j.lease, 1005, 0, true, data.view_of(), size)?
-        let late: Option<Vec<u8>> = try transfer(pc.secret, j.lease, 1006, BLOCK, true, data.view_of(), 0, "growing")
-        assert late is .None && !completed(id)?
-        let _ = transfer(pc.secret, j.lease, 1007, BLOCK, true, [8], size)?
-        let _ = transfer(pc.secret, j.lease, 1008, size, true, [], size)?
-        data.push(8)
-        assert completed(id)? && std.sys.Fs.read(output(id))? == data
-    }
+    let b = paired([waiting_job(1, "gpu:av1-1080p")])
+    let key = (b.next("pc", 1002, "key", ",gpu:av1-1080p,")? ?? { assert false; return }).lease.clone()
+    let d = Disk {}
+    let data: Vec<u8> = Vec.filled(BLOCK, 7)
+    for _ in 0..2 { assert upload(mut b, mut d, key, 1003, 0, data.view_of(), 0, "growing") == 200 }
+    assert !d.done
+    let size = BLOCK + 1
+    assert upload(mut b, mut d, key, 1004, size, [], size) == 409
+    data[0] = 5
+    assert upload(mut b, mut d, key, 1005, 0, data.view_of(), size) == 200
+    assert upload(mut b, mut d, key, 1006, BLOCK, data.view_of(), 0, "growing") == 409
+    assert !d.done
+    assert upload(mut b, mut d, key, 1007, BLOCK, [8], size) == 200
+    assert upload(mut b, mut d, key, 1008, size, [], size) == 200
+    data.push(8)
+    assert d.done && d.file == data
 }
 
 test "a worker without avatar support skips clips without consuming attempts" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let pc = hello("", 1000)?
-        assert approve(pc.id, 1001)?
-        let _ = add("hop", .None)?
-        let tools = ",gpu:probe,"
-        assert !waiting(pc.secret, 1002, tools, true, .FilesOnly)?
-        assert next(pc.secret, 1002, tools, true, .FilesOnly)? is .None
-        assert waiting(pc.secret, 1002, tools, true, .WithAvatar)?
-        let id = submit("probe", "scene")?
-        assert waiting(pc.secret, 1002, tools, true, .FilesOnly)?
-        let job = next(pc.secret, 1002, tools, true, .FilesOnly)? ?? { assert false; return }
-        assert job.id == id
-    }
+    let b = paired([waiting_job(1, "hop")])
+    let tools = ",gpu:probe,"
+    assert !b.waiting("pc", 1002, tools, true, .FilesOnly)
+    assert b.next("pc", 1002, "x", tools, true, .FilesOnly)? is .None
+    assert b.jobs[0].attempts == 0
+    assert b.waiting("pc", 1002, tools, true, .WithAvatar)
+    b.jobs.push(waiting_job(2, "gpu:probe"))
+    assert b.waiting("pc", 1002, tools, true, .FilesOnly)
+    let job = b.next("pc", 1002, "key", tools, true, .FilesOnly)? ?? { assert false; return }
+    assert job.id == 2
 }
 
 test "two paired computers work at once and each only gets jobs for its own tools" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
-        prepare()?
-        let pc = hello("", 1000)?
-        let mac = hello("", 1000)?
-        assert approve(pc.id, 1001)? && approve(mac.id, 1001)?
-        let a = submit("cycles", "a")?
-        let b = submit("metal", "b")?
-        let one = next(pc.secret, 1002, ",gpu:cycles,")? ?? { assert false; return }
-        assert one.id == a && waiting(mac.secret, 1002, ",gpu:metal,")?
-        let two = next(mac.secret, 1002, ",gpu:metal,")? ?? { assert false; return }
-        assert two.id == b
-        beat(pc.secret, .Busy, one.lease, 1003)?
-        beat(mac.secret, .Busy, two.lease, 1003)?
-        assert overview(1003)?.computers.len() == 2
-        assert forget(mac.id)? && !forget(mac.id)?
-        assert beat_code(mac.secret, two.lease, 1004)? == 403
-        beat(pc.secret, .Busy, one.lease, 1004)?
-        assert waiting(pc.secret, 1004, ",gpu:metal,", true)?
-    }
+    let b = Book { devices: [], jobs: [waiting_job(1, "gpu:cycles"), waiting_job(2, "gpu:metal")] }
+    let pc = b.hello("", 1000, "pc", LETTERS)?
+    let mac = b.hello("", 1000, "mac", "BA9876543210")?
+    assert b.approve(pc.id, 1001) && b.approve(mac.id, 1001)
+    let one = b.next(pc.secret, 1002, "one", ",gpu:cycles,")? ?? { assert false; return }
+    assert one.id == 1 && b.waiting(mac.secret, 1002, ",gpu:metal,")
+    let two = b.next(mac.secret, 1002, "two", ",gpu:metal,")? ?? { assert false; return }
+    assert two.id == 2
+    assert beat_code(mut b, pc.secret, one.lease, 1003) == 200
+    assert beat_code(mut b, mac.secret, two.lease, 1003) == 200
+    assert b.computers(1003).len() == 2
+    assert b.forget(mac.id) && !b.forget(mac.id)
+    assert beat_code(mut b, mac.secret, two.lease, 1004) == 403
+    assert beat_code(mut b, pc.secret, one.lease, 1004) == 200
+    assert b.waiting(pc.secret, 1004, ",gpu:metal,", true)
 }
