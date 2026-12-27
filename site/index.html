@@ -172,6 +172,12 @@
       padding: 8px 12px;
       color: #a1a1aa;
     }
+    #computers div {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
     .menu button {
       text-align: left;
       border-radius: 10px;
@@ -307,8 +313,8 @@
     <details>
       <summary><i></i><span id="state"></span></summary>
       <div class="menu">
-        <span id="gpu"></span>
-        <button id="unpair">Unpair</button>
+        <div id="computers"></div>
+        <button id="add">Pair another</button>
         <button id="logout">Sign out</button>
       </div>
     </details>

@@ -61,9 +61,15 @@ fn round(mut art: image.Image) {
 }
 
 /// Shows the window until the app quits. False when it couldn't open.
-fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool needs { stage.Native, pane.Callback, std.sys.Fs, std.sys.Clock } {
+fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool needs { std.sys.Stdio, stage.Native, pane.Callback, std.sys.Fs, std.sys.Clock } {
     if !(std.os.target() is .Windows) {
-        while !quitting(board) { nap(200) }
+        // There is no window yet, so the log says what it would.
+        let said = ""
+        while !quitting(board) {
+            let now = board.with_mutex { mut b => "${b.title} ${b.code}" }
+            if now != said { std.sys.Stdio.eprintln(now); said = now }
+            nap(200)
+        }
         return true
     }
     let p = pane.Pane.open("nanodeWindow", "nanode", WIDTH, HEIGHT, PAGE) ?? return false

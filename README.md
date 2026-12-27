@@ -1,6 +1,6 @@
 # nanode
 
-Runs approved GPU tools on a paired Windows PC for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`).
+Runs approved GPU tools on paired Windows PCs and Macs for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`).
 
 - `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
 - `nanode` is the app: pairing, transfers, scheduling, tool updates and the last 200 events in History.
@@ -20,6 +20,17 @@ NANODE_ORIGIN=https://render.example.org ./build.sh
 
 This makes `target/nanode.exe`, the optional `target/avatar.exe` and `target/Nako Live.exe`, which takes the model file as its argument. Windows needs a Vulkan driver and the Visual C++ runtime.
 
+### On a Mac
+
+Build on the Mac itself, after putting your queue's address in `ORIGIN` in `nanode/main.blood`:
+
+```sh
+blood pkg fetch
+blood build nanode --release -o target/nanode
+```
+
+It has no window yet. The pairing ID and what it is doing go to standard error. It keeps its data in `~/nanode` and runs only custom tools, from `~/nanode/tools/custom/name` with no file extension. The queue login is a plain file there, not encrypted as on Windows.
+
 ## Run the queue
 
 ```sh
@@ -30,9 +41,9 @@ target/nanode serve 8843
 
 Run it from a private folder holding a copy of `site/`. For avatar jobs also provide `model.vrm` matching `stage/rig.blood` and install `avatar.exe` under `tools\custom` on the PC or publish it as `avatar` below. It keeps its data in `worker-state/` and listens on loopback only. Put a reverse proxy with HTTPS in front that keeps the host, allows requests up to 16 MiB and limits how often strangers may ask. Serve nothing else on that origin, and don't log cookies, `X-Lease` or bodies.
 
-From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke`, `add CLIP [--frame N]`, `cue CLIP` and `get ID`.
+From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke [ID]`, `add CLIP [--frame N]`, `cue CLIP` and `get ID`.
 
-One PC is paired at a time, by the ID its window shows. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
+Several computers can be paired, each by the ID it shows, and each only gets jobs for the tools it has. `revoke ID` forgets one and `revoke` forgets all of them. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
 
 ## File jobs
 

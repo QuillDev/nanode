@@ -71,16 +71,18 @@ on("#logout", "click", async () => {
 on("#pair", "submit", async () => {
   await post("pair", { id: $("#id").value });
   $("#id").value = "";
+  adding = false;
 });
-on("#unpair", "click", async () => {
-  if (confirm("Unpair this PC?")) await post("unpair");
+on("#add", "click", async () => {
+  adding = !adding;
+  $("details").open = false;
 });
 
-function describe({ state, idle }, rendering) {
+function describe({ state, idle, working }) {
   if (idle > 45) return ["Offline", ""];
   if (state === "paused") return ["Paused", "paused"];
   if (state === "fullscreen") return ["Paused for full screen", "paused"];
-  return rendering ? ["Rendering", "rendering"] : ["Ready", "ready"];
+  return working ? ["Rendering", "rendering"] : ["Ready", "ready"];
 }
 
 // Tiles live for the whole session, so polling never reloads a render or drops focus.
@@ -145,6 +147,34 @@ function place(job) {
   return tile.li;
 }
 
+const gpuName = ({ gpu, id }) =>
+  gpu?.match(/(?:GeForce |Radeon |Intel\(R\) )[^,(]+/)?.[0].trim() ?? id;
+let listed = "";
+function list(computers) {
+  const rows = computers.map((c) => [c.id, `${gpuName(c)} · ${describe(c)[0]}`]);
+  if (JSON.stringify(rows) === listed) return;
+  listed = JSON.stringify(rows);
+  $("#computers").replaceChildren(
+    ...rows.map(([id, text]) => {
+      const row = document.createElement("div");
+      const label = document.createElement("span");
+      const button = document.createElement("button");
+      label.textContent = text;
+      button.textContent = "Unpair";
+      button.addEventListener("click", async () => {
+        if (!confirm(`Unpair ${text.split(" · ")[0]}?`)) return;
+        fail();
+        await post("unpair", { id })
+          .then(refresh)
+          .catch((error) => fail(error.message));
+      });
+      row.append(label, button);
+      return row;
+    }),
+  );
+}
+
+let adding = false;
 let shown = "",
   newest = null;
 async function refresh() {
@@ -152,22 +182,24 @@ async function refresh() {
   if (!res.ok && res.status !== 401) throw Error("Can't reach the queue.");
   const state = res.ok ? await res.json() : null;
   const jobs = state?.jobs ?? [];
-  $("#welcome").hidden = !!state?.pc;
+  const computers = state?.computers ?? [];
+  const paired = computers.length > 0;
+  const pairing = !!state && (!paired || adding);
+  $("#welcome").hidden = paired && !adding;
   $("#login").hidden = !!state || !!setup;
   $("#setup").hidden = !!state || !setup;
-  $("#pair").hidden = !state || !!state.pc;
-  $("header").hidden = !state?.pc;
-  $("main").hidden = !state?.pc || !jobs.length;
-  $("#empty").hidden = !state?.pc || jobs.length > 0;
-  if (!state?.pc) return;
-  const [text, tone] = describe(
-    state.pc,
-    jobs.some((j) => j.status === "running"),
-  );
-  $("#state").textContent = text;
+  $("#pair").hidden = !pairing;
+  $("header").hidden = !paired;
+  $("main").hidden = !paired || adding || !jobs.length;
+  $("#empty").hidden = !paired || adding || jobs.length > 0;
+  if (!paired) return;
+  $("#add").textContent = adding ? "Cancel pairing" : "Pair another";
+  list(computers);
+  const states = computers.map(describe);
+  const [text, tone] =
+    states.find(([, t]) => t === "rendering") ?? states.find(([, t]) => t === "ready") ?? states[0];
+  $("#state").textContent = computers.length > 1 ? `${text} · ${computers.length} computers` : text;
   $("summary i").className = tone;
-  const gpu = state.pc.gpu?.match(/(?:GeForce |Radeon |Intel\(R\) )[^,(]+/)?.[0].trim();
-  $("#gpu").textContent = gpu ?? state.pc.id;
 
   const next = JSON.stringify(jobs);
   if (next === shown) return;

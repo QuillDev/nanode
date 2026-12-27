@@ -8,8 +8,8 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     if std.sys.Fs.exists(std.path.join(root, r"blender\blender.exe")) ?? false { tools.push("gpu:cycles,gpu:cycles-bake,") }
     let entries = std.sys.Fs.list(std.path.join(root, "custom")) ?? return tools
     for e in entries {
-        if e.kind != .File || !e.name.ends_with(".exe") { continue }
-        let name = e.name[0..e.name.len() - 4].clone()
+        if e.kind != .File || !e.name.ends_with(suffix()) { continue }
+        let name = e.name[0..e.name.len() - suffix().len()].clone()
         if name == "avatar" || !custom(name) { continue }
         if tools.len() < 2000 { tools.push("gpu:$name,") }
     }
@@ -17,8 +17,9 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
 }
 
 /// Start directly, without cmd.exe. Suspend the same child while paused.
-fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
     let name = if job.clip.starts_with("gpu:") { job.clip[4..].clone() } else { "avatar" }
+    if !(std.os.target() is .Windows) { return w.run_program(board, job, name, input, output)? }
     let av1 = name == "av1-1080p"
     let cycles = name == "cycles" || name == "cycles-bake"
     let root = std.path.join(w.folder, "tools")
@@ -73,7 +74,29 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     }
 }
 
-fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+/// The same for a custom tool outside Windows.
+fn Worker.run_program(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, name: str, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    let exe = resolve(std.path.join(w.folder, "tools"), name) ?? fail Trouble.Drawing
+    w.ready(board, job.lease)?
+    let child = std.sys.spawn_io(std.sys.argv_command([exe, input.clone(), output.clone()]),
+        std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) ?? fail Trouble.Drawing
+    let pid = child.pid().to_u64()
+    let result: Result<bool, Trouble> = try {
+        let done: Option<bool> = .None
+        while done is .None {
+            let ended = child.wait_within(250_000_000) ?? fail Trouble.Drawing
+            if ended is .Some(status) { done = .Some(status is std.sys.Exit.Code { code: 0 }) }
+            else { w.ready(board, job.lease, pid)? }
+        }
+        done ?? false
+    }
+    match result {
+        .Ok(good) => { let _ = std.sys.IoChild.wait(move child) ?? fail Trouble.Drawing; if !good { fail Trouble.Drawing } }
+        .Err(e) => { std.sys.IoChild.abort(move child); fail e }
+    }
+}
+
+fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
     let folder = std.path.join(w.folder, "job-${job.id}")
     std.sys.Fs.make_dir_all(folder)?
