@@ -105,7 +105,7 @@ test "parallel upload accepts an early tail but not gaps, conflicting retries or
         let job = next(pc.secret, 1002, ",gpu:probe,")? ?? { assert false; return }
         let key = job.lease.clone()
         let meta = std.json.decode_bytes<Source>(transfer(pc.secret, key, 1003, 0, false, [], 0, "probe")?.view_of())?
-        assert meta.size == 1 && transfer(pc.secret, key, 1003, 0, false, [], 0, meta.tag)? == [1]
+        assert meta.name == "source" && meta.size == 1 && transfer(pc.secret, key, 1003, 0, false, [], 0, meta.tag)? == [1]
         std.sys.Fs.write("source", [1, 2])?
         let changed: Option<Vec<u8>> = try transfer(pc.secret, key, 1004, 0, false, [], 0, meta.tag)
         assert changed is .None

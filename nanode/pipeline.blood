@@ -2,7 +2,10 @@ namespace nanode
 
 @derive(Copy, Eq)
 enum Phase { Download, Compute, Upload }
-struct Slot { id: i64, phase: Phase, active: bool = false }
+struct Slot {
+    id: i64, phase: Phase, active: bool = false,
+    tool: str = "", name: str = "", input: u64 = 0, output: u64 = 0, early: str = "",
+}
 
 /// Moving on frees the previous stage even if the next one is occupied.
 fn Board.claim(mut b: Board, id: i64, phase: Phase) -> bool {

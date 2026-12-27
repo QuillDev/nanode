@@ -1,0 +1,77 @@
+namespace nanode
+
+const DETAILS: u64 = 110
+const BACK: u64 = 109
+struct Row { id: i64, title: str, state: str, extra: str, sizes: str, tool: str, name: str, color: u32 }
+
+fn short_name(name: str) -> str {
+    if name == "" { return "" }
+    let parts = name.split("] ")
+    let label = if name.starts_with("[") && parts.len() > 1 { parts[1].clone() } else { name.clone() }
+    let title = label.split(" [")[0].trim()
+    if title == "" || title.starts_with(".") { name.clone() } else { title.clone() }
+}
+
+fn Board.rows(b: Board) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for job in b.jobs {
+        let video = job.tool == "av1-1080p"
+        let tool = if video { "AV1 · 1080p" } else { job.tool.clone() }
+        let title = if job.name == "" { "#${job.id}   $tool" } else { short_name(job.name) }
+        let sizes = if job.input == 0 { "" } else { "Input ${job.input / 1_000_000} MB" }
+        if job.output > 0 { sizes.push(" · Output ${job.output / 1_000_000} MB") }
+        let waiting = !job.active
+        let state = match job.phase {
+            .Download => if waiting { "Waiting to download" } else if b.down == "" { "Starting download" } else { b.down },
+            .Compute => if waiting { "Waiting for GPU" } else if b.full { "GPU paused for full screen" } else if !video { "Running $tool" } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
+            .Upload => if waiting { "Waiting to upload" } else if b.up == "" { "Preparing upload" } else { b.up },
+        }
+        let color: u32 = if waiting || b.manual { 0x71717a } else { match job.phase { .Download => 0x2563eb, .Compute => 0x9333ea, .Upload => 0x047857 } }
+        rows.push(Row { id: job.id, title: title.clone(), state: state.clone(), extra: job.early.clone(), sizes: sizes.clone(), tool: tool.clone(), name: job.name.clone(), color: color })
+    }
+    rows
+}
+
+fn activity(s: Screen, mut p: pane.Pane) needs { stage.Native } {
+    if s.selected != 0 {
+        p.button(BACK, "Back", 22.0, 20.0, 72.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE)
+        for row in s.rows {
+            if row.id != s.selected { continue }
+            p.words("#${row.id}   ${row.tool}", 108.0, 20.0, 264.0, 32.0, 14.0, .Strong, DARK, false)
+            p.words(row.title, 22.0, 83.0, 350.0, 36.0, 22.0, .Strong, DARK, false)
+            p.words(row.state, 22.0, 132.0, 350.0, 28.0, 15.0, .Strong, row.color, false)
+            p.words(row.extra, 22.0, 162.0, 350.0, 26.0, 14.0, .Plain, DARK, false)
+            p.words(row.sizes, 22.0, 208.0, 350.0, 26.0, 14.0, .Plain, DARK, false)
+            p.words(row.name, 22.0, 246.0, 350.0, 128.0, 14.0, .Plain, 0x52525b, false, true)
+        }
+        return
+    }
+    p.picture(FACE, 22.0, 18.0, 40.0, 40.0)
+    p.words("Activity", 76.0, 18.0, 290.0, 40.0, 22.0, .Strong, DARK, false)
+    for i in 0..s.rows.len() {
+        let row = s.rows[i]
+        let y = 74.0 + 104.0 * i.to_f64()
+        p.round(22.0, y, 350.0, 1.0, 0.0, 0xcbd0d9, PAGE)
+        p.words(row.title, 22.0, y + 10.0, 263.0, 28.0, 17.0, .Strong, DARK, false)
+        p.button(DETAILS + i, "Details", 294.0, y + 10.0, 78.0, 30.0, 13.0, 0x3f3f46, DARK, PAGE)
+        p.round(22.0, y + 50.0, 8.0, 8.0, 4.0, row.color, PAGE)
+        p.words(row.state, 39.0, y + 42.0, 333.0, 24.0, 14.0, .Plain, DARK, false)
+        if row.extra != "" { p.words(row.extra, 39.0, y + 66.0, 333.0, 24.0, 14.0, .Plain, DARK, false) }
+    }
+}
+
+test "activity shows each episode's work and keeps simultaneous GPU and upload progress together" {
+    let b = Board { line: "39% · 123 fps · 1:42 left", down: "Downloading 70% · 30 MB/s", jobs: [
+        Slot { id: 4, name: "[Group] Dusk S02E04 [4K].mkv", tool: "av1-1080p", phase: .Compute, active: true, early: "Uploading 86 MB · 4 MB/s" },
+        Slot { id: 5, name: "Dusk S02E05.mkv", phase: .Compute },
+        Slot { id: 6, name: "Dusk S02E06.mkv", phase: .Download, active: true },
+    ] }
+    let rows = b.rows()
+    assert rows[0].title == "Dusk S02E04" && rows[0].state == "Encoding 39% · 123 fps · 1:42 left"
+    assert rows[0].extra == "Uploading 86 MB · 4 MB/s" && rows[1].state == "Waiting for GPU"
+    assert rows[2].state == "Downloading 70% · 30 MB/s" && rows[2].extra == ""
+    b.full = true
+    assert b.rows()[0].state == "GPU paused for full screen" && b.rows()[2].state == rows[2].state
+    let old = std.json.decode_bytes<Source>(b"{\"size\":99,\"tag\":\"old\"}")?
+    assert old.name is .None
+}

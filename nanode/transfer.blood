@@ -9,7 +9,7 @@ fn transfer_pool(local: bool) -> http.ClientReactorConfig {
 }
 
 @derive(std.Json)
-struct Source { size: u64, tag: str }
+struct Source { size: u64, tag: str, name: Option<str> = .None }
 
 fn Worker.source(mut w: Worker, lease: str) -> Source needs { http.Client } fails { Trouble } {
     let r = w.request(.Post, "input", lease, "", 0)?

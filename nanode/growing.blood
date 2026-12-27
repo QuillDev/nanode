@@ -42,7 +42,11 @@ fn Worker.upload_growing(w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>
         }
         let ms = (std.sys.Clock.now() - began) / 1_000_000 + 1
         let bytes = sent.len() * BLOCK
-        board.with_mutex { mut b => b.up = "Uploading ${bytes / 1_000_000} MB · ${(bytes - at) / ms / 1000} MB/s" }
+        board.with_mutex { mut b =>
+            for slot in mut b.jobs {
+                if slot.id == job.id { slot.early = "Uploading ${bytes / 1_000_000} MB · ${(bytes - at) / ms / 1000} MB/s" }
+            }
+        }
     }
     sent
 }

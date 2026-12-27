@@ -84,8 +84,17 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     let output = std.path.join(folder, "gpu-output")
     let marker = std.path.join(folder, "gpu-source")
     defer std.sys.Fs.remove(output) ?? ()
-    w.enter(board, job, .Download)?
+    w.ready(board, job.lease, 0, 0, 0, true)?
     let details = w.source(job.lease)?
+    board.with_mutex { mut b =>
+        for slot in mut b.jobs {
+            if slot.id == job.id {
+                slot.input = details.size
+                if details.name is .Some(name) && name.len() <= 512 { slot.name = name.clone() }
+            }
+        }
+    }
+    w.enter(board, job, .Download)?
     w.download(board, job.lease, input, marker, details)?
     defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(marker) ?? () }
     w.enter(board, job, .Compute)?
@@ -104,8 +113,9 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
             let _ = b.claim(job.id, .Upload)
         }
         sent = early.join_ok()
-        if sent.len() > 0 { board.with_mutex { mut b => b.up = "" } }
         if error is .Some(e) { fail e }
+        let size = std.sys.Fs.stat(output)?.len
+        board.with_mutex { mut b => for slot in mut b.jobs { if slot.id == job.id { slot.output = size; slot.early = "" } } }
     }
     w.enter(board, job, .Upload)?
     w.upload(board, job.lease, output, sent)?

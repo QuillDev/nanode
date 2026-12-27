@@ -221,13 +221,13 @@ fn Pane.font(mut p: Pane, size: f64, face: Face) -> u64 needs { stage.Native } {
     font
 }
 
-/// One line of text, centred up and down in its box and cut short with dots when it is too long.
-pub fn Pane.words(mut p: Pane, text: str, x: f64, y: f64, w: f64, h: f64, size: f64, face: Face, rgb: u32, centred: bool) needs { stage.Native } {
+/// One vertically centred line by default, or a wrapped block from the top.
+pub fn Pane.words(mut p: Pane, text: str, x: f64, y: f64, w: f64, h: f64, size: f64, face: Face, rgb: u32, centred: bool, wrap: bool = false) needs { stage.Native } {
     let _ = win(c"gdi32.dll", c"SelectObject", p.sheet.dc, p.font(size, face))
     let _ = win(c"gdi32.dll", c"SetTextColor", p.sheet.dc, swap(rgb).to_u64())
     p.z.clear()
     let box = p.z.many([p.px(x).to_u32(), p.px(y).to_u32(), p.px(x + w).to_u32(), p.px(y + h).to_u32()])
-    let _ = win(c"user32.dll", c"DrawTextW", p.sheet.dc, p.z.text(text), 0xffff_ffff, box, if centred { 0x8825 } else { 0x8824 })
+    let _ = win(c"user32.dll", c"DrawTextW", p.sheet.dc, p.z.text(text), 0xffff_ffff, box, if wrap { 0x8810 } else if centred { 0x8825 } else { 0x8824 })
 }
 
 /// A round-ended button. `id` is at least 100, and `listen` returns it when it is pressed.

@@ -135,7 +135,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
     let accepted = board.with_mutex { mut b =>
         if (b.busy && b.jobs.len() == 0) || (!file && b.jobs.len() > 0) { return false }
         for slot in b.jobs { if slot.id == job.id { return false } }
-        if file { b.jobs.push(Slot { id: job.id, phase: .Download }) }
+        if file { b.jobs.push(Slot { id: job.id, phase: .Download, tool: job.clip[4..].clone() }) }
         else { b.busy = true; b.title = "Rendering ${job.clip}"; b.line = "" }
         true
     }

@@ -11,17 +11,15 @@ const COPY: u64 = 101
 const FACE: u64 = 0
 const RENDER: u64 = 1
 
-struct Screen { down: str = "", up: str = "", title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, drawn: bool, copied: bool }
+struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, ready: bool, manual: bool, full: bool, drawn: bool, copied: bool }
 
 fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     p.begin(PAGE)
-    if s.code == "" && s.drawn && s.down == "" && s.up == "" { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
+    if s.rows.len() > 0 { activity(s, mut p) } else if s.code == "" && s.drawn { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
         let y = if s.code == "" { 97.0 } else { 58.0 }
         p.picture(FACE, 133.0, y, 128.0, 128.0)
         p.words(s.title, 10.0, y + 144.0, WIDTH - 20.0, 40.0, 22.0, .Strong, DARK, true)
         p.words(s.line, 10.0, y + 180.0, WIDTH - 20.0, 24.0, 14.0, .Plain, 0x52525b, true)
-        if s.down != "" { p.words(s.down, 10.0, 312.0, WIDTH - 20.0, 22.0, 14.0, .Plain, DARK, true) }
-        if s.up != "" { p.words(s.up, 10.0, 338.0, WIDTH - 20.0, 22.0, 14.0, .Plain, DARK, true) }
         if s.code != "" {
             p.words(s.code, 10.0, y + 203.0, WIDTH - 20.0, 36.0, 24.0, .Mono, DARK, true)
             p.button(COPY, if s.copied { "Copied" } else { "Copy ID" }, 147.0, y + 244.0, 100.0, 36.0, 14.0, DARK, 0x3f3f46, PAGE)
@@ -29,7 +27,7 @@ fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     }
     p.round(14.0, 394.0, WIDTH - 28.0, 60.0, 30.0, DARK, PAGE)
     p.round(34.0, 419.0, 9.0, 9.0, 4.5, if s.manual || s.full { 0xfbbf24 } else if s.busy { 0xf472b6 } else if s.ready { 0x4ade80 } else { 0x71717a }, DARK)
-    let top = if s.manual { "Paused" } else if s.full { "Paused for full screen" } else { s.title }
+    let top = if s.manual { "Paused" } else if s.full { "GPU paused" } else { s.title }
     let under = if s.manual { "" } else if s.full { "Resumes by itself" } else { s.line }
     p.words(top, 55.0, if under == "" { 412.0 } else { 403.0 }, 205.0, 24.0, 14.0, .Strong, 0xfafafa, false)
     p.words(under, 55.0, 423.0, 205.0, 20.0, 12.0, .Plain, 0xa1a1aa, false)
@@ -86,14 +84,16 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.title = b.title.clone()
             s.line = b.line.clone()
             s.code = b.code.clone()
-            s.down = b.down.clone()
-            s.up = b.up.clone()
             s.busy = b.busy || b.jobs.len() > 0
-            if !b.busy && b.jobs.len() > 0 { s.title = "Transferring"; s.line = "" }
-            if b.jobs.len() > 0 { s.drawn = false }
+            s.rows = b.rows()
+            if s.rows.len() > 0 {
+                s.drawn = false
+                s.title = if s.rows.len() == 1 { "1 job" } else { "${s.rows.len()} jobs" }
+                s.line = ""
+            }
             s.ready = b.paired
             s.manual = b.manual
-            s.full = b.full && (b.busy || b.jobs.len() > 0 && b.down == "" && b.up == "")
+            s.full = b.full && b.busy
             if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
             let raised = b.raise
             b.raise = false
@@ -101,11 +101,18 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         }
         if quit { return true }
         s.copied = s.code != "" && copied == s.code
-        if raise { hidden = false }
+        if raise { hidden = false; s.selected = 0 }
         if !hidden {
             if pixels.len() > 0 { p.load(RENDER, pixels, SIDE, SIDE); s.drawn = true }
             // Draws only when something the window shows has changed.
-            let now = "${s.down}|${s.up}|${s.title}|${s.line}|${s.code}|${s.busy}${s.ready}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
+            let found = false
+            let key = ""
+            for row in s.rows {
+                if row.id == s.selected { found = true }
+                key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
+            }
+            if !found { s.selected = 0 }
+            let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.ready}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
             if pixels.len() > 0 || now != shown {
                 draw(s, mut p)
                 if shown == "" { p.show(5) }
@@ -114,6 +121,8 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         }
         if raise { p.raise() }
         for what in p.listen(if hidden { 200 } else if s.busy { 15 } else { 60 }) {
+            if what == BACK { s.selected = 0 }
+            if what >= DETAILS && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
             if what == PAUSE {
                 let paused = board.with_mutex { mut b => b.manual = !b.manual; b.manual }
                 std.sys.Fs.write_atomic(std.path.join(folder, "paused"), std.bytes.of_str(if paused { "yes" } else { "no" })) ?? ()

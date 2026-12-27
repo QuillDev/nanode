@@ -45,7 +45,7 @@ pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, da
             if info.kind != .File || info.len > MAX_FILE || offset > info.len { fail Refused { code: 400 } }
             if version != "" {
                 let tag = digest("$id:$path:${info.dev}:${info.inode}:${info.changed.ns}:${info.len}")
-                if version == "probe" { return std.bytes.of_str(std.json.encode(Source { size: info.len, tag: tag })) }
+                if version == "probe" { return std.bytes.of_str(std.json.encode(Source { size: info.len, tag: tag, name: std.path.file_name(path) ?? "" })) }
                 if version != tag { fail Refused { code: 409 } }
             }
             let left = info.len - offset
@@ -79,7 +79,7 @@ pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, da
 }
 
 @derive(std.Json)
-struct Source { size: u64, tag: str }
+struct Source { size: u64, tag: str, name: str }
 
 /// Each aligned range counts once, even when a lost response causes a retry.
 fn store_block(tx: sql.Tx, id: i64, file: str, received: u64, offset: u64, total: u64, data: [u8], growing: bool = false) needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
