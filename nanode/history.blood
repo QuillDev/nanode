@@ -1,0 +1,36 @@
+namespace nanode
+
+const HISTORY: u64 = 102
+const OLDER: u64 = 103
+const NEWER: u64 = 104
+const PER_PAGE: u64 = 5
+
+@derive(std.Json)
+struct Event { time: str, text: str }
+fn history(folder: str) -> Vec<Event> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(std.path.join(folder, "history.json")) ?? return []
+    std.json.decode_bytes<Vec<Event>>(data.view_of()) ?? []
+}
+fn record(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    board.with_mutex { mut b =>
+        if b.events.len() >= 200 { b.events = b.events.slice(b.events.len() - 199, b.events.len()) }
+        b.revision += 1
+        b.events.push(Event { time: stamp[0..19].clone().replace("T", " "), text: text.clone() })
+        std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), std.bytes.of_str(std.json.encode(b.events))) ?? ()
+    }
+}
+fn timeline(s: Screen, mut p: pane.Pane) needs { stage.Native } {
+    p.button(BACK, "Back", 22.0, 16.0, 72.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE)
+    p.words("History", 114.0, 16.0, 166.0, 32.0, 17.0, .Strong, DARK, true)
+    if s.events.len() == 0 { p.words("No events yet", 22.0, 180.0, 350.0, 30.0, 15.0, .Plain, DARK, true) }
+    for i in 0..PER_PAGE {
+        if i + s.offset >= s.events.len() { break }
+        let e = s.events[s.events.len() - 1 - s.offset - i]
+        let y = 62.0 + 58.0 * i.to_f64()
+        p.words(e.text, 22.0, y, 350.0, 24.0, 15.0, .Strong, DARK, false)
+        p.words("${e.time} UTC", 22.0, y + 24.0, 350.0, 19.0, 12.0, .Plain, 0x62626d, false)
+    }
+    if s.offset > 0 { p.button(NEWER, "Newer", 22.0, 356.0, 86.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE) }
+    if s.offset + PER_PAGE < s.events.len() { p.button(OLDER, "Older", 286.0, 356.0, 86.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE) }
+}

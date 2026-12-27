@@ -173,3 +173,20 @@ test "a growing encode stays private until its patched header and tail are compl
         assert completed(id)? && std.sys.Fs.read(output(id))? == data
     }
 }
+
+test "a worker without avatar support skips clips without consuming attempts" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let pc = hello("", 1000)?
+        assert approve(pc.id, 1001)?
+        let _ = add("hop", .None)?
+        let tools = ",gpu:probe,"
+        assert !waiting(1002, tools, true, .FilesOnly)?
+        assert next(pc.secret, 1002, tools, true, .FilesOnly)? is .None
+        assert waiting(1002, tools, true, .WithAvatar)?
+        let id = submit("probe", "scene")?
+        assert waiting(1002, tools, true, .FilesOnly)?
+        let job = next(pc.secret, 1002, tools, true, .FilesOnly)? ?? { assert false; return }
+        assert job.id == id
+    }
+}

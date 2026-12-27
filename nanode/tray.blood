@@ -111,7 +111,7 @@ fn wake_other(mut z: stage.Zone) -> bool needs { stage.Native } {
 }
 
 /// Keeps the icon up and watches the screen until the app quits.
-fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { stage.Native, Callback, std.sys.Clock } {
+fn run_tray(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { stage.Native, Callback, std.sys.Clock, std.sys.Fs } {
     if !(std.os.target() is .Windows) { return }
     let z = stage.Zone.new(8192) ?? return
     let class = z.text(CLASS)
@@ -147,7 +147,12 @@ fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { stage.Native,
         if now - looked > 750_000_000 {
             looked = now
             let full = screen_taken(mut z)
-            board.with_mutex { mut b => b.full = full }
+            let changed = board.with_mutex { mut b =>
+                let notify = b.busy && !b.manual && b.full != full
+                b.full = full
+                notify
+            }
+            if changed { record(board, folder, if full { "GPU paused for full screen" } else { "GPU resumed" }) }
         }
     }
     let _ = show_icon(mut z, window, 2)

@@ -1,0 +1,102 @@
+/// Only the locally pinned publisher can authorize a managed tool.
+namespace nanode
+
+@derive(std.Json)
+struct Tool { name: str, sha256: str }
+@derive(std.Json)
+struct Catalog { format: str, generation: u64, tools: Vec<Tool> }
+
+fn custom(name: str) -> bool {
+    if name == "cycles" || name == "cycles-bake" || name == "av1-1080p" || name.len() == 0 || name.len() > 40 { return false }
+    for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    if name == "con" || name == "nul" || name == "aux" || name == "prn" { return false }
+    !(name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.byte(3) >= '0' && name.byte(3) <= '9')
+}
+
+fn publisher(root: str) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(root, "publisher.hex")) ?? return .None
+    let key: [u8; 32] = [0; 32]
+    let n = std.enc.hex_decode(text.trim(), mut key) ?? return .None
+    if n == 32 { .Some(key) } else { .None }
+}
+
+fn verified(key: [u8; 32], data: [u8]) -> Option<Catalog> {
+    if data.len() <= 64 || data.len() > 16384 { return .None }
+    let body = data[64..data.len()]
+    if !(std.crypto.ed25519_verify_bytes(key, body, data[0..64]) is .Valid) { return .None }
+    let c = std.json.decode_bytes<Catalog>(body) ?? return .None
+    if c.format != "nanode-windows-x64-v1" || c.generation == 0 || c.tools.len() > 32 { return .None }
+    let names: Vec<str> = []
+    for tool in c.tools {
+        if !custom(tool.name) || names.contains(tool.name) || tool.sha256.len() != 64 { return .None }
+        for b in std.bytes.of_str(tool.sha256) { if std.enc.hex_nibble(b) is .None { return .None } }
+        names.push(tool.name.clone())
+    }
+    .Some(move c)
+}
+
+fn cached(root: str, key: [u8; 32]) -> Option<Catalog> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(std.path.join(root, "catalog")) ?? return .None
+    verified(key, data)
+}
+fn Tool.path(t: Tool, root: str) -> str { std.path.join(std.path.join(root, "managed"), "${t.sha256}.exe") }
+fn Tool.matches(t: Tool, bytes: [u8]) -> bool { bytes.len() > 0 && std.enc.hex_32(std.crypto.sha256(bytes)) == t.sha256 }
+fn Tool.present(t: Tool, root: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(t.path(root)) ?? return false
+    t.matches(bytes)
+}
+fn manual(root: str, name: str) -> str { std.path.join(std.path.join(root, "custom"), "$name.exe") }
+fn resolve(root: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !custom(name) { return .None }
+    let path = manual(root, name)
+    if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    let key = publisher(root) ?? return .None
+    let c = cached(root, key) ?? return .None
+    for t in c.tools { if t.name == name && t.present(root) { return .Some(t.path(root)) } }
+    .None
+}
+
+fn Worker.discover(mut w: Worker) needs { std.sys.Fs } {
+    w.tools = installed(w.folder)
+    let root = std.path.join(w.folder, "tools")
+    w.avatar = std.sys.Fs.exists(manual(root, "avatar")) ?? false
+    let key = publisher(root) ?? return
+    let c = cached(root, key) ?? return
+    for t in c.tools {
+        if !(std.sys.Fs.exists(t.path(root)) ?? false) { continue }
+        if t.name == "avatar" { w.avatar = true }
+        else if !w.tools.contains(",gpu:${t.name},") { w.tools.push("gpu:${t.name},") }
+    }
+}
+
+fn candidate(root: str, key: [u8; 32], data: [u8]) -> Option<Catalog> needs { std.sys.Fs } {
+    let c = verified(key, data) ?? return .None
+    let path = std.path.join(root, "catalog")
+    if std.sys.Fs.exists(path) ?? return .None {
+        let old = std.sys.Fs.read(path) ?? return .None
+        let prev = verified(key, old) ?? return .None
+        if c.generation < prev.generation || (c.generation == prev.generation && std.crypto.sha256(old) != std.crypto.sha256(data)) { return .None }
+    }
+    .Some(move c)
+}
+
+fn Worker.update(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+    let root = std.path.join(w.folder, "tools")
+    let key = publisher(root) ?? return
+    let data = w.ask(.Post, "tools") ?? return
+    let c = candidate(root, key, data) ?? { record(board, w.folder, "Tool catalog rejected"); return }
+    std.sys.Fs.make_dir_all(std.path.join(root, "managed")) ?? return
+    for t in c.tools {
+        if quitting(board) || stopped(board, true) != "" { return }
+        if (std.sys.Fs.exists(manual(root, t.name)) ?? false) || t.present(root) { continue }
+        let request = w.request(.Post, "tool", "", "", 0) ?? return
+        let r = request.with_header("X-Tool-Hash", t.sha256) ?? return
+        let response = http.Client.execute(r) ?? return
+        if response.status != 200 || !t.matches(response.body) { record(board, w.folder, "Rejected ${t.name} download"); return }
+        std.sys.Fs.write_atomic(t.path(root), response.body) ?? return
+    }
+    let path = std.path.join(root, "catalog")
+    if (std.sys.Fs.read(path) ?? []) == data { return }
+    std.sys.Fs.write_atomic(path, data) ?? return
+    record(board, w.folder, "Updated tools · version ${c.generation}")
+}

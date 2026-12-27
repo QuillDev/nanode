@@ -14,6 +14,7 @@ cp nanode/main.blood live/cues.blood target/
 trap 'cp target/main.blood nanode/; cp target/cues.blood live/' EXIT
 sed -i "s#https://render.example.org#$NANODE_ORIGIN#" nanode/main.blood live/cues.blood
 "${BLOOD:-blood}" build nanode --target x86_64-pc-windows-msvc -o target/nanode.exe
+"${BLOOD:-blood}" build stage --target x86_64-pc-windows-msvc -o target/avatar.exe
 "${BLOOD:-blood}" build live --target x86_64-pc-windows-msvc -o "target/Nako Live.exe"
 # Without this Windows opens a console beside the app.
 llvm-objcopy --subsystem windows target/nanode.exe

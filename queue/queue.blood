@@ -132,8 +132,12 @@ fn seen(tx: sql.Tx, secret: str, state: str, now: i64) needs { sql.Db } fails { 
     if tx.exec(sql"UPDATE devices SET last_seen = $now, state = $state WHERE digest = $d AND approved = 1")? != 1 { fail Refused { code: 403 } }
 }
 
+@derive(Copy)
+pub enum Support { FilesOnly, WithAvatar }
+
 /// Old clients hold one job. Pipeline clients may hold three file jobs, never concurrent avatar jobs. A job that expires three times has failed.
-pub fn next(secret: str, now: i64, tools: str = "", pipeline: bool = false) -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+pub fn next(secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+    let avatar = support is .WithAvatar
     let lease = random(24)?
     sql.tx_write { mut tx =>
         seen(tx, secret, "next", now)?
@@ -141,7 +145,7 @@ pub fn next(secret: str, now: i64, tools: str = "", pipeline: bool = false) -> O
         let active = tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running'")?
         if active >= 3 || (active > 0 && (!pipeline || tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running' AND clip NOT LIKE 'gpu:%'")? > 0)) { return .None }
         let until = now + LEASE_TIME
-        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (($active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0)))")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (($avatar AND $active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0)))")?
         let _ = tx.exec(sql"DELETE FROM blocks WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         let _ = tx.exec(sql"UPDATE inputs SET received = 0 WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         tx.query_opt<Job>(sql"SELECT id, clip, frame, lease FROM jobs WHERE lease = $lease")?
@@ -196,10 +200,11 @@ pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.E
 }
 
 /// True only when `next` has something to hand out, so a held request can't end early and spin.
-pub fn waiting(now: i64, tools: str = "", pipeline: bool = false) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn waiting(now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool needs { sql.Db } fails { sql.Error } {
+    let avatar = support is .WithAvatar
     let active = sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now".scalar<i64>()?
     if active >= 3 || (active > 0 && (!pipeline || sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now AND clip NOT LIKE 'gpu:%'".scalar<i64>()? > 0)) { return false }
-    sql"SELECT count(*) FROM jobs WHERE (status = 'queued' OR (status = 'running' AND expires <= $now)) AND (($active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0))".scalar<i64>()? > 0
+    sql"SELECT count(*) FROM jobs WHERE (status = 'queued' OR (status = 'running' AND expires <= $now)) AND (($avatar AND $active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0))".scalar<i64>()? > 0
 }
 
 @derive(sql.Row)

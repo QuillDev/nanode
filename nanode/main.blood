@@ -16,14 +16,14 @@ pub fn main() needs { std.sys.Host } {
         if std.os.target() is .Windows && wake_other(mut z) { return }
         let near = origin.starts_with("http://127.0.0.1:")
         let paused = (std.sys.Fs.read_text(std.path.join(folder, "paused")) ?? "") == "yes"
-        let board = std.sync.Shared.new_mutex(Board { manual: paused })
+        let board = std.sync.Shared.new_mutex(Board { manual: paused, events: history(folder) })
         defer std.sync.Shared.release_mutex(move board)
         provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near }) } {
             scope {
                 let worker = fork { work(origin, folder, board, true) }
                 let second = fork { work(origin, folder, board, false) }
                 let third = fork { work(origin, folder, board, false) }
-                let tray = fork { run_tray(board) }
+                let tray = fork { run_tray(folder, board) }
                 if !show(folder, board) {
                     z.clear()
                     let why = z.text("nanode couldn't open its window. Open it again, and restart Windows if that doesn't help.")
