@@ -188,9 +188,9 @@ fn page(route: Route, req: http.Request, files: Files, live: std.sync.Shared<std
             with_cookie(plain(200), "__Host-session", new, SESSION_TIME)
         }
         .Logout => { sign_out(session)?; with_cookie(plain(200), "__Host-session", "", 0) }
-        .Unpair => { queue.revoke()?; plain(200) }
+        .Unpair => { if !queue.forget(id)? { fail refuse("That computer is no longer paired.") }; plain(200) }
         _ => {
-            if !queue.approve(std.text.ascii_upper_str(std.text.trim(id)), now())? { fail refuse("No active request for that ID. Check the PC.") }
+            if !queue.approve(std.text.ascii_upper_str(std.text.trim(id)), now())? { fail refuse("No active request for that ID. Check the computer.") }
             plain(200)
         }
     }

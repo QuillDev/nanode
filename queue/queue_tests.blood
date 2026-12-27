@@ -204,5 +204,10 @@ test "two paired computers work at once and each only gets jobs for its own tool
         assert two.id == b
         beat(pc.secret, .Busy, one.lease, 1003)?
         beat(mac.secret, .Busy, two.lease, 1003)?
+        assert overview(1003)?.computers.len() == 2
+        assert forget(mac.id)? && !forget(mac.id)?
+        assert beat_code(mac.secret, two.lease, 1004)? == 403
+        beat(pc.secret, .Busy, one.lease, 1004)?
+        assert waiting(pc.secret, 1004, ",gpu:metal,", true)?
     }
 }

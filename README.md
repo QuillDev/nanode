@@ -41,9 +41,9 @@ target/nanode serve 8843
 
 Run it from a private folder holding a copy of `site/`. For avatar jobs also provide `model.vrm` matching `stage/rig.blood` and install `avatar.exe` under `tools\custom` on the PC or publish it as `avatar` below. It keeps its data in `worker-state/` and listens on loopback only. Put a reverse proxy with HTTPS in front that keeps the host, allows requests up to 16 MiB and limits how often strangers may ask. Serve nothing else on that origin, and don't log cookies, `X-Lease` or bodies.
 
-From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke`, `add CLIP [--frame N]`, `cue CLIP` and `get ID`.
+From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke [ID]`, `add CLIP [--frame N]`, `cue CLIP` and `get ID`.
 
-Several computers can be paired, each by the ID it shows, and each only gets jobs for the tools it has. `revoke` forgets all of them. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
+Several computers can be paired, each by the ID it shows, and each only gets jobs for the tools it has. `revoke ID` forgets one and `revoke` forgets all of them. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
 
 ## File jobs
 

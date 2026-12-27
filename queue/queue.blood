@@ -105,6 +105,19 @@ pub fn revoke() needs { sql.Db } fails { sql.Error } {
 }
 
 @derive(sql.Row)
+struct Known { digest: str }
+/// Forgets one computer and puts its unfinished work back. False when there is no such computer.
+pub fn forget(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let known = tx.query_opt<Known>(sql"SELECT digest FROM devices WHERE id = $id AND approved = 1")? ?? return false
+        let d = known.digest.clone()
+        let _ = tx.exec(sql"DELETE FROM devices WHERE digest = $d")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'queued', lease = NULL WHERE status = 'running' AND device = $d")?
+        true
+    }?
+}
+
+@derive(sql.Row)
 struct Added { id: i64 }
 /// Queues a clip, or one frame of it, and returns the job's number.
 pub fn add(clip: str, frame: Option<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -213,20 +226,18 @@ pub fn waiting(secret: str, now: i64, tools: str = "", pipeline: bool = false, s
 }
 
 @derive(sql.Row)
-struct Seen { id: str, state: Option<str>, last_seen: Option<i64>, gpu: Option<str> }
+struct Seen { id: str, state: Option<str>, last_seen: Option<i64>, gpu: Option<str>, working: i64 }
 @derive(std.Json)
-pub struct Computer { pub id: str, pub state: Option<str>, pub idle: i64, pub gpu: Option<str> }
+pub struct Computer { pub id: str, pub state: Option<str>, pub idle: i64, pub gpu: Option<str>, pub working: bool }
 @derive(sql.Row, std.Json)
 pub struct Listed { pub id: i64, pub clip: str, pub frame: Option<i64>, pub status: str }
 @derive(std.Json)
-pub struct Overview { pub pc: Option<Computer>, pub jobs: Vec<Listed> }
+pub struct Overview { pub computers: Vec<Computer>, pub jobs: Vec<Listed> }
 
 pub fn overview(now: i64) -> Overview needs { sql.Db } fails { sql.Error } {
-    let pc: Option<Computer> = match sql"SELECT id, state, last_seen, gpu FROM devices WHERE approved = 1 ORDER BY last_seen DESC LIMIT 1".query_opt<Seen>()? {
-        .Some(d) => .Some(Computer { id: d.id.clone(), state: d.state.clone(), idle: now - (d.last_seen ?? 0), gpu: d.gpu.clone() }),
-        .None => .None,
-    }
-    Overview { pc: pc, jobs: sql"SELECT id, clip, frame, status FROM jobs WHERE clip NOT LIKE 'gpu:%' ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
+    let seen = sql"SELECT d.id, d.state, d.last_seen, d.gpu, (SELECT count(*) FROM jobs j WHERE j.device = d.digest AND j.status = 'running' AND j.expires > $now) AS working FROM devices d WHERE d.approved = 1 ORDER BY d.created, d.id".query_as<Seen>()?
+    let computers = [Computer { id: d.id.clone(), state: d.state.clone(), idle: now - (d.last_seen ?? 0), gpu: d.gpu.clone(), working: d.working > 0 } for d in seen]
+    Overview { computers: move computers, jobs: sql"SELECT id, clip, frame, status FROM jobs WHERE clip NOT LIKE 'gpu:%' ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
 }
 
 @derive(sql.Row)

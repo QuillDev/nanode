@@ -1,7 +1,7 @@
 /// `serve` runs the website. The other commands work on the same queue while it runs.
 namespace server
 
-const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | cue CLIP | gpu TOOL INPUT | get ID"
+const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke [ID] | add CLIP [--frame N] | cue CLIP | gpu TOOL INPUT | get ID"
 struct Stop { why: str }
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
@@ -39,7 +39,7 @@ fn serve(port: u16) needs { std.sys.Host, sql.Db } fails { Stop, std.sys.IoError
 struct Line { id: i64, clip: str, frame: Option<i64>, status: str, attempts: i64, gpu: Option<str> }
 
 fn status() needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
-    if queue.overview(now())?.pc is .Some(pc) { say("${pc.id} ${pc.state ?? "paired"} ${pc.idle}s ago") }
+    for pc in queue.overview(now())?.computers { say("${pc.id} ${pc.state ?? "paired"} ${pc.idle}s ago") }
     for id in queue.pending(now())? { say("$id pending") }
     for j in sql"SELECT id, clip, frame, status, attempts, gpu FROM jobs ORDER BY id DESC LIMIT 20".query_as<Line>()? {
         let what = match j.frame { .Some(n) => "$n", .None => "video" }
@@ -58,6 +58,10 @@ fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, s
     if command == "setup" && n == 1 { return say("${origin()?}/#setup=${setup_link(now())?}") }
     if command == "status" && n == 1 { return status()? }
     if command == "revoke" && n == 1 { return queue.revoke()? }
+    if command == "revoke" && n == 2 {
+        if !queue.forget(std.text.ascii_upper_str(args[1]))? { fail Stop { why: "No paired computer has that ID" } }
+        return
+    }
     if command == "approve" && n == 2 {
         let id = std.text.ascii_upper_str(args[1]).clone()
         if !queue.approve(id, now())? { fail Stop { why: "No active request for that ID" } }
