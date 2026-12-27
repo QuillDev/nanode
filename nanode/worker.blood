@@ -23,7 +23,7 @@ struct Hello { paired: bool, id: Option<str> }
 struct Job { id: i64, clip: str, frame: Option<i64>, lease: str }
 
 struct Artist { card: stage.Card, avatar: stage.Avatar }
-struct Worker { tools: str, origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
+struct Worker { growing: bool = false, tools: str, origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
 
 fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
 fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }

@@ -11,10 +11,11 @@ fn transfer_pool(local: bool) -> http.ClientReactorConfig {
 @derive(std.Json)
 struct Source { size: u64, tag: str }
 
-fn Worker.source(w: Worker, lease: str) -> Source needs { http.Client } fails { Trouble } {
+fn Worker.source(mut w: Worker, lease: str) -> Source needs { http.Client } fails { Trouble } {
     let r = w.request(.Post, "input", lease, "", 0)?
     let response = try { http.Client.execute(r.with_header("X-Source", "probe")?)? } catch { _ => fail Trouble.Offline }
     if response.status != 200 { fail Trouble.Refused { code: response.status } }
+    w.growing = response.headers.get("X-Growing-Upload") == .Some("1")
     let source = std.json.decode_bytes<Source>(response.body.view_of()) ?? fail Trouble.Offline
     if source.size == 0 || source.size > 68_719_476_736 || source.tag.len() != 64 { fail Trouble.Drawing }
     source
@@ -40,15 +41,25 @@ fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     w.pipe(board, lease, fd, source, at)?
 }
 
-fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, output: str, sent: Vec<[u8; 32]>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
     let fd = std.sys.Fs.open(output, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
     if size == 0 || size > 68_719_476_736 { fail Trouble.Drawing }
-    w.pipe(board, lease, fd, Source { size: size, tag: "" }, 0)?
+    let source = Source { size: size, tag: "" }
+    let at: u64 = 0
+    for hash in sent {
+        w.ready(board, lease, 0, 0, 0, true)?
+        if at + BLOCK > size { fail Trouble.Drawing }
+        if std.hash.blake3(std.sys.Fs.read_exact_at(fd, at, BLOCK)?.view_of()) != hash {
+            w.pipe(board, lease, fd, source, at, true)?
+        }
+        at += BLOCK
+    }
+    w.pipe(board, lease, fd, source, at)?
 }
 
-fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, fd: std.os.Fd, source: Source, start: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, fd: std.os.Fd, source: Source, start: u64, patch: bool = false) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
     let upload = source.tag == ""
     let path = if upload { "output" } else { "input" }
     let label = if upload { "Uploading" } else { "Downloading" }
@@ -62,6 +73,7 @@ fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lea
         let began = std.sys.Clock.now()
         let batch: Vec<http.ClientRequest> = []
         for i in 0..LANES {
+            if patch && i > 0 { break }
             let pos = at + i * BLOCK
             if pos >= source.size && !(upload && at == source.size && i == 0) { break }
             let r = w.request(.Post, path, lease, "", pos)?
@@ -94,6 +106,7 @@ fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lea
             nap(250 * retries)
             continue
         }
+        if patch { return }
         retries = 0
         let ms = (std.sys.Clock.now() - began) / 1_000_000 + 1
         let rate = (at - before) / ms / 1000

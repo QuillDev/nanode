@@ -35,7 +35,6 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     } else { "\"$input\" \"$output\"" }
     if exe.len() + args.len() > 30_000 { fail Trouble.Drawing }
     w.ready(board, job.lease)?
-    std.sys.Fs.remove(output) ?? ()
     if av1 { std.sys.Fs.remove(progress) ?? () }
     let meter = Meter { total: if av1 { movie_length(input) ?? 0 } else { 0 }, start: seconds() }
     let nt = stage.library(c"ntdll.dll")
@@ -76,7 +75,7 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     }
 }
 
-fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
     let folder = std.path.join(w.folder, "job-${job.id}")
     std.sys.Fs.make_dir_all(folder)?
@@ -90,11 +89,24 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     w.download(board, job.lease, input, marker, details)?
     defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(marker) ?? () }
     w.enter(board, job, .Compute)?
-    {
-        board.with_mutex { mut b => b.busy = true; b.title = "${job.clip} · #${job.id}"; b.line = "Running" }
-        defer board.with_mutex { mut b => b.busy = false }
-        w.run_tool(board, job, input, output)?
+    if std.sys.Fs.exists(output)? { std.sys.Fs.remove(output)? }
+    let sent: Vec<[u8; 32]> = []
+    board.with_mutex { mut b => b.busy = true; b.title = "${job.clip} · #${job.id}"; b.line = "Running" }
+    scope {
+        let stream = w.growing && job.clip == "gpu:av1-1080p"
+        let uploader = Worker { origin: w.origin.clone(), secret: w.secret.clone(), folder: "", tools: "", model: [], beat: 0, renewed: 0 }
+        let early = fork {
+            if stream { uploader.upload_growing(board, job, output) } else { [] }
+        }
+        let error: Option<Trouble> = try { w.run_tool(board, job, input, output)?; .None } catch { e => .Some(e) }
+        board.with_mutex { mut b =>
+            b.busy = false
+            let _ = b.claim(job.id, .Upload)
+        }
+        sent = early.join_ok()
+        if sent.len() > 0 { board.with_mutex { mut b => b.up = "" } }
+        if error is .Some(e) { fail e }
     }
     w.enter(board, job, .Upload)?
-    w.upload(board, job.lease, output)?
+    w.upload(board, job.lease, output, sent)?
 }

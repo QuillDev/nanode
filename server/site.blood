@@ -115,7 +115,7 @@ fn render(route: Route, req: http.Request, files: Files) -> http.Response needs 
             let offset = std.num.parse_u64(req.header("X-Offset") ?? "") ?? fail queue.Refused { code: 400 }
             let total = std.num.parse_u64(req.header("X-File-Size") ?? "0") ?? fail queue.Refused { code: 400 }
             let data = queue.transfer(secret, lease, now(), offset, route == .Output, req.body_bytes(), total, req.header("X-Source") ?? "")?
-            return http.Response.bytes(200, data).with_content_type("application/octet-stream")
+            return http.Response.bytes(200, data).with_content_type("application/octet-stream").with_header("X-Growing-Upload", "1")
         }
         .Model => return http.Response.bytes(200, files.model.clone()).with_content_type("application/octet-stream"),
         .Cue => return http.Response.json(200, queue.take_cue(now())?),

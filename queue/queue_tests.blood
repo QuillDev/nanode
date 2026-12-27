@@ -148,3 +148,28 @@ test "a pipeline can overlap three file jobs without handing out an avatar or a 
         beat(pc.secret, .Busy, three.lease, 1004)?
     }
 }
+
+test "a growing encode stays private until its patched header and tail are complete" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        prepare()?
+        std.sys.Fs.create_dir("worker-state")?
+        let pc = hello("", 1000)?
+        assert approve(pc.id, 1001)?
+        let id = submit("av1-1080p", "source")?
+        let j = next(pc.secret, 1002, ",gpu:av1-1080p,")? ?? { assert false; return }
+        let data: Vec<u8> = Vec.filled(BLOCK, 7)
+        for _ in 0..2 { let _ = transfer(pc.secret, j.lease, 1003, 0, true, data.view_of(), 0, "growing")? }
+        assert !completed(id)?
+        let size = BLOCK + 1
+        let gap: Option<Vec<u8>> = try transfer(pc.secret, j.lease, 1004, size, true, [], size)
+        assert gap is .None
+        data[0] = 5
+        let _ = transfer(pc.secret, j.lease, 1005, 0, true, data.view_of(), size)?
+        let late: Option<Vec<u8>> = try transfer(pc.secret, j.lease, 1006, BLOCK, true, data.view_of(), 0, "growing")
+        assert late is .None && !completed(id)?
+        let _ = transfer(pc.secret, j.lease, 1007, BLOCK, true, [8], size)?
+        let _ = transfer(pc.secret, j.lease, 1008, size, true, [], size)?
+        data.push(8)
+        assert completed(id)? && std.sys.Fs.read(output(id))? == data
+    }
+}

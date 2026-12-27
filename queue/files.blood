@@ -52,6 +52,11 @@ pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, da
             return std.sys.Fs.read_exact_at(fd, offset, if left < BLOCK { left } else { BLOCK })?
         }
         let received = tx.scalar<i64>(sql"SELECT received FROM inputs WHERE job = $id")?.to_u64()
+        if version == "growing" {
+            if job.clip != "gpu:av1-1080p" || total != 0 || data.len() != BLOCK || offset % BLOCK != 0 { fail Refused { code: 400 } }
+            store_block(tx, id, file, received, offset, MAX_FILE, data, true)?
+            return []
+        }
         if total != 0 {
             store_block(tx, id, file, received, offset, total, data)?
             return []
@@ -77,12 +82,14 @@ pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, da
 struct Source { size: u64, tag: str }
 
 /// Each aligned range counts once, even when a lost response causes a retry.
-fn store_block(tx: sql.Tx, id: i64, file: str, received: u64, offset: u64, total: u64, data: [u8]) needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
+fn store_block(tx: sql.Tx, id: i64, file: str, received: u64, offset: u64, total: u64, data: [u8], growing: bool = false) needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
     if total > MAX_FILE || offset > total { fail Refused { code: 400 } }
-    let size = total.to_i64()
+    // Negative totals are provisional full blocks. Only a final-size request can seal the file.
+    let size = if growing { -1 } else { total.to_i64() }
     let pos = offset.to_i64()
-    let expected = tx.scalar<i64>(sql"SELECT coalesce((SELECT total FROM blocks WHERE job = $id LIMIT 1), 0)")?
-    if (expected == 0 && received != 0) || (expected != 0 && expected != size) { fail Refused { code: 409 } }
+    let expected = tx.scalar<i64>(sql"SELECT coalesce((SELECT max(total) FROM blocks WHERE job = $id), 0)")?
+    if (expected == 0 && received != 0) || (expected > 0 && expected != size) { fail Refused { code: 409 } }
+    if expected == -1 && !growing && std.sys.Fs.stat(file)?.len > total { fail Refused { code: 409 } }
     if data.len() == 0 {
         if offset != total || received != total || std.sys.Fs.stat(file)?.len != total { fail Refused { code: 409 } }
         let _ = tx.exec(sql"DELETE FROM blocks WHERE job = $id")?
@@ -94,6 +101,11 @@ fn store_block(tx: sql.Tx, id: i64, file: str, received: u64, offset: u64, total
     let fd = std.sys.Fs.open(file, if expected == 0 { .ReadWriteCreateTrunc } else { .ReadWriteNoFollow })?
     defer std.sys.Fs.close_quiet(move fd)
     if tx.exec(sql"INSERT OR IGNORE INTO blocks (job, pos, total) VALUES ($id, $pos, $size)")? == 0 {
+        // FFmpeg can patch earlier metadata when closing the Matroska file.
+        if !growing && tx.exec(sql"UPDATE blocks SET total = $size WHERE job = $id AND pos = $pos AND total = -1")? == 1 {
+            let _ = std.sys.Fs.write_at(fd, offset, data)?
+            return
+        }
         if std.sys.Fs.read_exact_at(fd, offset, data.len())?.view_of() != data { fail Refused { code: 409 } }
         return
     }
