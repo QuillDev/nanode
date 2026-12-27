@@ -1,0 +1,645 @@
+/// The graphics card, through Vulkan. It draws one square picture at a time and reads it back.
+namespace stage
+
+const STRIDE: u64 = 256
+const MOST_DRAWS: u64 = 128
+const MOST_BONES: u64 = 512
+const MOST_LOOKS: u32 = 64
+/// Words per draw: the shader's `Draw`, then first index, index count, first vertex, 0 and four texture numbers.
+const RECORD: u64 = 68
+const UNIFORM: u64 = 60
+const KIND: u64 = 52
+const LIGHT: u64 = 24
+
+const RGBA: u32 = 37
+const RGBA_SRGB: u32 = 43
+const DEPTH: u32 = 126
+
+const ON_CARD: u32 = 1
+const SHARED: u32 = 6
+const CACHED: u32 = 8
+
+@derive(Copy)
+struct Calls {
+    wait: u64, reset: u64, submit: u64
+    buffer: u64, buffer_needs: u64, bind_buffer: u64, map: u64, allocate: u64, drop_buffer: u64, drop_memory: u64
+    image: u64, image_needs: u64, bind_image: u64, view: u64
+    sets: u64, write_sets: u64
+    begin: u64, end: u64, barrier: u64, copy_in: u64, copy_out: u64, blit: u64
+    begin_pass: u64, end_pass: u64, use_pipeline: u64, use_sets: u64, use_vertices: u64, use_indices: u64, draw: u64
+}
+@derive(Copy)
+struct Block { buffer: u64 = 0, memory: u64 = 0, at: u64 = 0, size: u64 = 0 }
+struct LookSet { maps: [u32; 4], set: u64 }
+
+pub struct Card {
+    pub name: str
+    side: u32
+    z: Zone
+    f: Calls
+    device: u64
+    queue: u64
+    memory: Vec<u32>
+    commands: u64
+    fence: u64
+    busy: bool = false
+    layouts: [u64; 3] = [0, 0, 0]
+    layout: u64 = 0
+    pool: u64 = 0
+    pipelines: Vec<u64> = []
+    pass: u64 = 0
+    frame: u64 = 0
+    target: u64 = 0
+    light: Block = Block {}
+    bones: Block = Block {}
+    draws: Block = Block {}
+    readback: Block = Block {}
+    vertices: Block = Block {}
+    indices: Block = Block {}
+    shared: u64 = 0
+    each: u64 = 0
+    textures: Vec<u64> = []
+    looks: Vec<LookSet> = []
+}
+
+fn good(code: i32) fails { Error } { if code != 0 { fail .Card } }
+fn need(f: u64) -> u64 fails { Error } { if f == 0 { fail .Card } else { f } }
+
+/// Opens the fastest graphics card, with a square target of `side` pixels.
+pub fn Card.open(side: u32) -> Card needs { Native } fails { Error } {
+    let find = need(vulkan())?
+    let z = Zone.new(65_536)?
+    let app = z.start(0)
+    z.u64(0)
+    z.u32(0)
+    z.u64(0)
+    z.u32(0)
+    z.u32(0x40_1000)
+    let info = z.start(1)
+    z.u32(0)
+    z.u64(app)
+    z.u32(0)
+    z.u64(0)
+    z.u32(0)
+    z.u64(0)
+    let out = z.zeros(8)
+    good(call(need(Native.find(find, 0, c"vkCreateInstance"))?, info, 0, out))?
+    let instance = peek64(out)
+
+    let count = z.many([16])
+    let cards = z.zeros(128)
+    // 5 says there were more than 16.
+    let listed = call(Native.find(find, instance, c"vkEnumeratePhysicalDevices"), instance, count, cards)
+    if listed != 0 && listed != 5 { fail .Card }
+    let about = z.zeros(1024)
+    let properties = Native.find(find, instance, c"vkGetPhysicalDeviceProperties")
+    let best: u64 = 0
+    let score: u32 = 0
+    let name = ""
+    for i in 0..peek32(count).to_u64() {
+        let card = peek64(cards + i * 8)
+        let _ = call(properties, card, about)
+        // A separate card first, then one built into the processor, then anything else.
+        let rank: u32 = match peek32(about + 16) { 2 => 3, 1 => 2, _ => 1 }
+        if rank > score {
+            best = card
+            score = rank
+            let text: Vec<u8> = Vec.filled(256, 0)
+            let _ = Native.get_bytes(mut text, about + 20, 256)
+            let n = text.find_index({ b => b == 0 }) ?? 256
+            name = std.text.from_utf8_lossy(text.view_of()[0..n])
+        }
+    }
+    if best == 0 { fail .Card }
+
+    let families = z.many([16])
+    let list = z.zeros(16 * 24)
+    let _ = call(Native.find(find, instance, c"vkGetPhysicalDeviceQueueFamilyProperties"), best, families, list)
+    let family: Option<u32> = .None
+    for i in 0..peek32(families) { if family is .None && peek32(list + i.to_u64() * 24) & 1 != 0 { family = .Some(i) } }
+    let .Some(family) = family else { fail .Card }
+    let types = z.zeros(520)
+    let _ = call(Native.find(find, instance, c"vkGetPhysicalDeviceMemoryProperties"), best, types)
+    let memory: Vec<u32> = [peek32(types + 4 + i * 8) for i in 0..peek32(types).to_u64()]
+    let can = z.zeros(220)
+    let _ = call(Native.find(find, instance, c"vkGetPhysicalDeviceFeatures"), best, can)
+    let sharp = peek32(can + ANISOTROPY * 4)
+
+    let want = z.zeros(220)
+    let _ = Native.put_words(want + ANISOTROPY * 4, [sharp], 4)
+    let weight = z.many([bits(1.0)])
+    let line = z.start(2)
+    z.u32(0)
+    z.u32(family)
+    z.u32(1)
+    z.u64(weight)
+    let info = z.start(3)
+    z.u32(0)
+    z.u32(1)
+    z.u64(line)
+    z.u32(0)
+    z.u64(0)
+    z.u32(0)
+    z.u64(0)
+    z.u64(want)
+    good(call(need(Native.find(find, instance, c"vkCreateDevice"))?, best, info, 0, out))?
+    let device = peek64(out)
+    let _ = call(Native.find(find, instance, c"vkGetDeviceQueue"), device, family.to_u64(), 0, out)
+    let queue = peek64(out)
+
+    let info = z.start(39)
+    z.u32(2)
+    z.u32(family)
+    good(call(Native.find(find, instance, c"vkCreateCommandPool"), device, info, 0, out))?
+    let pool = peek64(out)
+    let info = z.start(40)
+    z.u64(pool)
+    z.u32(0)
+    z.u32(1)
+    good(call(Native.find(find, instance, c"vkAllocateCommandBuffers"), device, info, out))?
+    let commands = peek64(out)
+    let info = z.start(8)
+    z.u32(0)
+    good(call(Native.find(find, instance, c"vkCreateFence"), device, info, 0, out))?
+    let fence = peek64(out)
+
+    let c = Card {
+        name: move name, side: side, z: move z, device: device, queue: queue, memory: move memory, commands: commands, fence: fence,
+        f: Calls {
+            wait: need(Native.find(find, instance, c"vkWaitForFences"))?,
+            reset: need(Native.find(find, instance, c"vkResetFences"))?,
+            submit: need(Native.find(find, instance, c"vkQueueSubmit"))?,
+            buffer: need(Native.find(find, instance, c"vkCreateBuffer"))?,
+            buffer_needs: need(Native.find(find, instance, c"vkGetBufferMemoryRequirements"))?,
+            bind_buffer: need(Native.find(find, instance, c"vkBindBufferMemory"))?,
+            map: need(Native.find(find, instance, c"vkMapMemory"))?,
+            allocate: need(Native.find(find, instance, c"vkAllocateMemory"))?,
+            drop_buffer: need(Native.find(find, instance, c"vkDestroyBuffer"))?,
+            drop_memory: need(Native.find(find, instance, c"vkFreeMemory"))?,
+            image: need(Native.find(find, instance, c"vkCreateImage"))?,
+            image_needs: need(Native.find(find, instance, c"vkGetImageMemoryRequirements"))?,
+            bind_image: need(Native.find(find, instance, c"vkBindImageMemory"))?,
+            view: need(Native.find(find, instance, c"vkCreateImageView"))?,
+            sets: need(Native.find(find, instance, c"vkAllocateDescriptorSets"))?,
+            write_sets: need(Native.find(find, instance, c"vkUpdateDescriptorSets"))?,
+            begin: need(Native.find(find, instance, c"vkBeginCommandBuffer"))?,
+            end: need(Native.find(find, instance, c"vkEndCommandBuffer"))?,
+            barrier: need(Native.find(find, instance, c"vkCmdPipelineBarrier"))?,
+            copy_in: need(Native.find(find, instance, c"vkCmdCopyBufferToImage"))?,
+            copy_out: need(Native.find(find, instance, c"vkCmdCopyImageToBuffer"))?,
+            blit: need(Native.find(find, instance, c"vkCmdBlitImage"))?,
+            begin_pass: need(Native.find(find, instance, c"vkCmdBeginRenderPass"))?,
+            end_pass: need(Native.find(find, instance, c"vkCmdEndRenderPass"))?,
+            use_pipeline: need(Native.find(find, instance, c"vkCmdBindPipeline"))?,
+            use_sets: need(Native.find(find, instance, c"vkCmdBindDescriptorSets"))?,
+            use_vertices: need(Native.find(find, instance, c"vkCmdBindVertexBuffers"))?,
+            use_indices: need(Native.find(find, instance, c"vkCmdBindIndexBuffer"))?,
+            draw: need(Native.find(find, instance, c"vkCmdDrawIndexed"))?,
+        },
+    }
+    c.make_pass(Native.find(find, instance, c"vkCreateRenderPass"), Native.find(find, instance, c"vkCreateFramebuffer"))?
+    c.make_layouts(Native.find(find, instance, c"vkCreateDescriptorSetLayout"), Native.find(find, instance, c"vkCreatePipelineLayout"), Native.find(find, instance, c"vkCreateDescriptorPool"))?
+    c.make_pipelines(Native.find(find, instance, c"vkCreateShaderModule"), Native.find(find, instance, c"vkCreateGraphicsPipelines"))?
+    c.make_shared(Native.find(find, instance, c"vkCreateSampler"), sharp)?
+    c
+}
+/// Where `samplerAnisotropy` sits among the card's features.
+const ANISOTROPY: u64 = 19
+
+/// Runs one of Vulkan's `vkCreate` functions and returns what it made.
+fn Card.make(mut c: Card, f: u64, info: u64) -> u64 needs { Native } fails { Error } {
+    let out = c.z.zeros(8)
+    good(call(need(f)?, c.device, info, 0, out))?
+    peek64(out)
+}
+
+/// Waits until the card has finished the last thing it was given.
+fn Card.rest(mut c: Card) needs { Native } fails { Error } {
+    if c.busy {
+        c.z.clear()
+        let one = c.z.list([c.fence])
+        good(call(c.f.wait, c.device, 1, one, 1, 10_000_000_000))?
+        good(call(c.f.reset, c.device, 1, one))?
+        c.busy = false
+    }
+    c.z.clear()
+}
+fn Card.record(mut c: Card) needs { Native } fails { Error } {
+    let info = c.z.start(42)
+    c.z.u32(1)
+    c.z.u64(0)
+    good(call(c.f.begin, c.commands, info))?
+}
+fn Card.send(mut c: Card) needs { Native } fails { Error } {
+    good(call(c.f.end, c.commands))?
+    let one = c.z.list([c.commands])
+    let info = c.z.start(4)
+    c.z.u32(0)
+    c.z.u64(0)
+    c.z.u64(0)
+    c.z.u32(1)
+    c.z.u64(one)
+    c.z.u32(0)
+    c.z.u64(0)
+    good(call(c.f.submit, c.queue, 1, info, c.fence))?
+    c.busy = true
+}
+
+/// Reserves card memory of a kind the resource allows, with all of `must` and, when there is some, `nice` too.
+fn Card.reserve(mut c: Card, needs_at: u64, must: u32, nice: u32) -> u64 needs { Native } fails { Error } {
+    let allowed = peek32(needs_at + 16)
+    let pick: Option<u32> = .None
+    for want in [must | nice, must] {
+        for i in 0..c.memory.len() {
+            if pick is .None && (allowed >> i.to_u32()) & 1 != 0 && c.memory[i] & want == want { pick = .Some(i.to_u32()) }
+        }
+    }
+    let .Some(kind) = pick else { fail .Card }
+    let info = c.z.start(5)
+    c.z.u64(peek64(needs_at))
+    c.z.u32(kind)
+    c.make(c.f.allocate, info)?
+}
+
+/// A buffer the processor can write to, or read from, at `at`.
+fn Card.block(mut c: Card, size: u64, usage: u32, nice: u32) -> Block needs { Native } fails { Error } {
+    let info = c.z.start(12)
+    c.z.u32(0)
+    c.z.u64(size)
+    c.z.u32(usage)
+    c.z.u32(0)
+    c.z.u32(0)
+    c.z.u64(0)
+    let buffer = c.make(c.f.buffer, info)?
+    let wants = c.z.zeros(24)
+    let _ = call(c.f.buffer_needs, c.device, buffer, wants)
+    let memory = c.reserve(wants, SHARED, nice)?
+    good(call(c.f.bind_buffer, c.device, buffer, memory, 0))?
+    let out = c.z.zeros(8)
+    good(call(c.f.map, c.device, memory, 0, 0xffff_ffff_ffff_ffff, 0, out))?
+    Block { buffer: buffer, memory: memory, at: peek64(out), size: size }
+}
+
+fn Card.image(mut c: Card, format: u32, w: u32, h: u32, levels: u32, samples: u32, usage: u32) -> u64 needs { Native } fails { Error } {
+    let info = c.z.start(14)
+    for v in [0u32, 1, format, w, h, 1, levels, 1, samples, 0, usage, 0, 0] { c.z.u32(v) }
+    c.z.u64(0)
+    c.z.u32(0)
+    let image = c.make(c.f.image, info)?
+    let wants = c.z.zeros(24)
+    let _ = call(c.f.image_needs, c.device, image, wants)
+    let memory = c.reserve(wants, ON_CARD, 0)?
+    good(call(c.f.bind_image, c.device, image, memory, 0))?
+    image
+}
+fn Card.view(mut c: Card, image: u64, format: u32, aspect: u32, levels: u32) -> u64 needs { Native } fails { Error } {
+    let info = c.z.start(15)
+    c.z.u32(0)
+    c.z.u64(image)
+    for v in [1u32, format, 0, 0, 0, 0, aspect, 0, levels, 0, 1] { c.z.u32(v) }
+    c.make(c.f.view, info)?
+}
+
+/// Four samples per pixel, resolved into one picture that is then copied out.
+fn Card.make_pass(mut c: Card, make: u64, frame: u64) needs { Native } fails { Error } {
+    let side = c.side
+    let many = c.image(RGBA, side, side, 1, 4, 0x10)?
+    let depth = c.image(DEPTH, side, side, 1, 4, 0x20)?
+    c.target = c.image(RGBA, side, side, 1, 1, 0x11)?
+    let views: [u64; 3] = [c.view(many, RGBA, 1, 1)?, c.view(depth, DEPTH, 2, 1)?, c.view(c.target, RGBA, 1, 1)?]
+    let parts = c.z.many([
+        0, RGBA, 4, 1, 1, 2, 1, 0, 2,
+        0, DEPTH, 4, 1, 1, 2, 1, 0, 3,
+        0, RGBA, 1, 2, 0, 2, 1, 0, 6,
+    ])
+    let color = c.z.many([0, 2])
+    let resolve = c.z.many([2, 2])
+    let far = c.z.many([1, 3])
+    let step = c.z.align(8)
+    c.z.u32(0)
+    c.z.u32(0)
+    c.z.u32(0)
+    c.z.u64(0)
+    c.z.u32(1)
+    c.z.u64(color)
+    c.z.u64(resolve)
+    c.z.u64(far)
+    c.z.u32(0)
+    c.z.u64(0)
+    // Finish drawing before the copy out reads it.
+    let order = c.z.many([
+        0xffff_ffff, 0, 0x700, 0x700, 0x500, 0x500, 0,
+        0, 0xffff_ffff, 0x400, 0x1000, 0x100, 0x800, 0,
+    ])
+    let info = c.z.start(38)
+    c.z.u32(0)
+    c.z.u32(3)
+    c.z.u64(parts)
+    c.z.u32(1)
+    c.z.u64(step)
+    c.z.u32(2)
+    c.z.u64(order)
+    c.pass = c.make(make, info)?
+    let list = c.z.list(views)
+    let info = c.z.start(37)
+    c.z.u32(0)
+    c.z.u64(c.pass)
+    c.z.u32(3)
+    c.z.u64(list)
+    c.z.u32(side)
+    c.z.u32(side)
+    c.z.u32(1)
+    c.frame = c.make(frame, info)?
+}
+
+const SAMPLER: u32 = 0
+const PICTURE: u32 = 2
+const NUMBERS: u32 = 6
+const STORAGE: u32 = 7
+const MOVING: u32 = 8
+
+fn Card.make_layouts(mut c: Card, set: u64, pipeline: u64, pool: u64) needs { Native } fails { Error } {
+    let kinds: [Vec<u32>; 3] = [[NUMBERS, STORAGE, SAMPLER], [MOVING], [PICTURE, PICTURE, PICTURE, PICTURE]]
+    for i in 0..3u64 {
+        let at = c.z.align(8)
+        for k in 0..kinds[i].len() {
+            let _ = c.z.many([k.to_u32(), kinds[i][k], 1, 0x11])
+            c.z.u64(0)
+        }
+        let info = c.z.start(32)
+        c.z.u32(0)
+        c.z.u32(kinds[i].len().to_u32())
+        c.z.u64(at)
+        c.layouts[i] = c.make(set, info)?
+    }
+    let list = c.z.list(c.layouts)
+    let info = c.z.start(30)
+    c.z.u32(0)
+    c.z.u32(3)
+    c.z.u64(list)
+    c.z.u32(0)
+    c.z.u64(0)
+    c.layout = c.make(pipeline, info)?
+    let sizes = c.z.many([SAMPLER, 1, NUMBERS, 1, STORAGE, 1, MOVING, 1, PICTURE, MOST_LOOKS * 4])
+    let info = c.z.start(33)
+    c.z.u32(0)
+    c.z.u32(MOST_LOOKS + 2)
+    c.z.u32(5)
+    c.z.u64(sizes)
+    c.pool = c.make(pool, info)?
+}
+
+fn Card.make_pipelines(mut c: Card, module: u64, make: u64) needs { Native } fails { Error } {
+    let size = SHADERS.len() * 4
+    let code = Native.calloc(size, 1)
+    if code == 0 { fail .Card }
+    let _ = Native.put_words(code, SHADERS, size)
+    let info = c.z.start(16)
+    c.z.u32(0)
+    c.z.u64(size)
+    c.z.u64(code)
+    let shader = c.make(module, info)?
+    let side = c.side.to_f64()
+    let paint: [std.ffi.CStr; 4] = [c"toon", c"toon", c"shadow", c"solid"]
+    let cull: [u32; 4] = [0, 1, 2, 2]
+    let used = c.z.used
+    for kind in 0..4u64 {
+        c.z.used = used
+        let flat = kind.to_u32() == SHADOW
+        let stages = c.z.start(18)
+        c.z.u32(0)
+        c.z.u32(1)
+        c.z.u64(shader)
+        c.z.u64(c"vertex".as_ptr())
+        c.z.u64(0)
+        let _ = c.z.start(18)
+        c.z.u32(0)
+        c.z.u32(0x10)
+        c.z.u64(shader)
+        c.z.u64(paint[kind].as_ptr())
+        c.z.u64(0)
+        let stream = c.z.many([0, 64, 0])
+        let fields = c.z.many([
+            0, 0, 106, 0,
+            1, 0, 106, 12,
+            2, 0, 103, 24,
+            3, 0, 106, 32,
+            4, 0, 109, 44,
+            5, 0, 41, 60,
+        ])
+        let input = c.z.start(19)
+        c.z.u32(0)
+        c.z.u32(1)
+        c.z.u64(stream)
+        c.z.u32(6)
+        c.z.u64(fields)
+        let shape = c.z.start(20)
+        for v in [0u32, 3, 0] { c.z.u32(v) }
+        // The shader's Y points up and Vulkan's points down, so the view is flipped.
+        let view = c.z.many([0, bits(side), bits(side), bits(-side), 0, bits(1.0)])
+        let crop = c.z.many([0, 0, c.side, c.side])
+        let port = c.z.start(22)
+        c.z.u32(0)
+        c.z.u32(1)
+        c.z.u64(view)
+        c.z.u32(1)
+        c.z.u64(crop)
+        let raster = c.z.start(23)
+        for v in [0u32, 0, 0, 0, cull[kind], 0, 0, 0, 0, 0, bits(1.0)] { c.z.u32(v) }
+        let samples = c.z.start(24)
+        for v in [0u32, 4, 0, 0] { c.z.u32(v) }
+        c.z.u64(0)
+        c.z.u32(0)
+        c.z.u32(0)
+        let far = c.z.start(25)
+        for v in [0u32, 1, if flat { 0 } else { 1 }, 3, 0, 0] { c.z.u32(v) }
+        for _ in 0..14u64 { c.z.u32(0) }
+        c.z.u32(0)
+        c.z.f32(1.0)
+        let mix = c.z.many([if flat { 1 } else { 0 }, 6, 7, 0, 1, 7, 0, 15])
+        let blend = c.z.start(26)
+        for v in [0u32, 0, 0, 1] { c.z.u32(v) }
+        c.z.u64(mix)
+        for _ in 0..4u64 { c.z.u32(0) }
+        let info = c.z.start(28)
+        c.z.u32(0)
+        c.z.u32(2)
+        for p in [stages, input, shape, 0, port, raster, samples, far, blend, 0, c.layout, c.pass] { c.z.u64(p) }
+        c.z.u32(0)
+        c.z.u64(0)
+        c.z.u32(0xffff_ffff)
+        let out = c.z.zeros(8)
+        good(call(need(make)?, c.device, 0, 1, info, 0, out))?
+        c.pipelines.push(peek64(out))
+    }
+}
+
+fn Card.set(mut c: Card, layout: u64) -> u64 needs { Native } fails { Error } {
+    let one = c.z.list([layout])
+    let info = c.z.start(34)
+    c.z.u64(c.pool)
+    c.z.u32(1)
+    c.z.u64(one)
+    let out = c.z.zeros(8)
+    good(call(c.f.sets, c.device, info, out))?
+    peek64(out)
+}
+/// Points one slot of a set at a buffer or, when `picture` is set, at a picture or sampler.
+fn Card.point(mut c: Card, set: u64, slot: u32, kind: u32, what: u64, picture: bool) needs { Native } {
+    let info = c.z.start(35)
+    c.z.u64(set)
+    for v in [slot, 0, 1, kind] { c.z.u32(v) }
+    c.z.u64(if picture { what } else { 0 })
+    c.z.u64(if picture { 0 } else { what })
+    c.z.u64(0)
+    let _ = call(c.f.write_sets, c.device, 1, info, 0, 0)
+}
+
+fn Card.make_shared(mut c: Card, sampler: u64, sharp: u32) needs { Native } fails { Error } {
+    c.z.clear()
+    let info = c.z.start(31)
+    for v in [0u32, 1, 1, 1, 0, 0, 0, 0, sharp, bits(8.0), 0, 0, 0, bits(32.0), 0, 0] { c.z.u32(v) }
+    let smooth = c.make(sampler, info)?
+    let side = c.side.to_u64()
+    c.light = c.block(LIGHT * 4, 0x10, ON_CARD)?
+    c.bones = c.block(MOST_BONES * 64, 0x20, ON_CARD)?
+    c.draws = c.block(MOST_DRAWS * STRIDE, 0x10, ON_CARD)?
+    c.readback = c.block(side * side * 4, 2, CACHED)?
+    c.shared = c.set(c.layouts[0])?
+    c.each = c.set(c.layouts[1])?
+    let at = c.z.list([c.light.buffer, 0, c.light.size])
+    c.point(c.shared, 0, NUMBERS, at, false)
+    let at = c.z.list([c.bones.buffer, 0, c.bones.size])
+    c.point(c.shared, 1, STORAGE, at, false)
+    let at = c.z.list([smooth, 0, 0])
+    c.point(c.shared, 2, SAMPLER, at, true)
+    let at = c.z.list([c.draws.buffer, 0, UNIFORM * 4])
+    c.point(c.each, 0, MOVING, at, false)
+}
+
+pub fn Card.mesh(mut c: Card, vertices: [u32], indices: [u32]) needs { Native } fails { Error } {
+    if c.vertices.buffer != 0 || vertices.len() == 0 || indices.len() == 0 || vertices.len() % VERTEX != 0 { fail .Frame }
+    c.rest()?
+    c.vertices = c.block(vertices.len() * 4, 0x80, ON_CARD)?
+    c.indices = c.block(indices.len() * 4, 0x40, ON_CARD)?
+    let _ = Native.put_words(c.vertices.at, vertices, vertices.len() * 4)
+    let _ = Native.put_words(c.indices.at, indices, indices.len() * 4)
+}
+
+/// Replaces part of the vertices, starting at word `from`.
+pub fn Card.move_points(mut c: Card, from: u64, words: [u32]) needs { Native } fails { Error } {
+    if (from + words.len()) * 4 > c.vertices.size { fail .Frame }
+    c.rest()?
+    let _ = Native.put_words(c.vertices.at + from * 4, words, words.len() * 4)
+}
+
+/// Changes how one level of a picture is laid out, between two uses of it.
+fn Card.turn(mut c: Card, image: u64, level: u32, levels: u32, from: u32, to: u32, before: u32, after: u32, wait: u64, hold: u64) needs { Native } {
+    let info = c.z.start(45)
+    for v in [before, after, from, to, 0xffff_ffff, 0xffff_ffff] { c.z.u32(v) }
+    c.z.u64(image)
+    for v in [1u32, level, levels, 0, 1] { c.z.u32(v) }
+    let _ = call(c.f.barrier, c.commands, wait, hold, 0, 0, 0, 0, 0, 1, info)
+}
+
+/// Uploads straight RGBA and shrinks it into smaller levels on the card. Pictures are numbered from 0 as they arrive.
+pub fn Card.texture(mut c: Card, rgba: [u8], w: u32, h: u32, srgb: bool) -> u32 needs { Native } fails { Error } {
+    if w == 0 || h == 0 || w > 16_384 || h > 16_384 || w.to_u64() * h.to_u64() * 4 != rgba.len() { fail .Frame }
+    c.rest()?
+    let levels: u32 = 1
+    while (if w > h { w } else { h }) >> levels != 0 { levels += 1 }
+    let format = if srgb { RGBA_SRGB } else { RGBA }
+    let image = c.image(format, w, h, levels, 1, 7)?
+    let hold = c.block(rgba.len(), 1, 0)?
+    let _ = Native.put_bytes(hold.at, rgba, rgba.len())
+    c.record()?
+    c.turn(image, 0, levels, 0, 7, 0, 0x1000, 1, 0x1000)
+    let area = c.z.list([0])
+    for v in [0u32, 0, 1, 0, 0, 1, 0, 0, 0, w, h, 1] { c.z.u32(v) }
+    let _ = call(c.f.copy_in, c.commands, hold.buffer, image, 7, 1, area)
+    for level in 1..levels {
+        c.turn(image, level - 1, 1, 7, 6, 0x1000, 0x800, 0x1000, 0x1000)
+        let area = c.z.many([
+            1, level - 1, 0, 1, 0, 0, 0, shrunk(w, level - 1), shrunk(h, level - 1), 1,
+            1, level, 0, 1, 0, 0, 0, shrunk(w, level), shrunk(h, level), 1,
+        ])
+        let _ = call(c.f.blit, c.commands, image, 6, image, 7, 1, area, 1)
+        c.turn(image, level - 1, 1, 6, 5, 0x800, 0x20, 0x1000, 0x88)
+    }
+    c.turn(image, levels - 1, 1, 7, 5, 0x1000, 0x20, 0x1000, 0x88)
+    c.send()?
+    c.rest()?
+    let _ = call(c.f.drop_buffer, c.device, hold.buffer, 0)
+    let _ = call(c.f.drop_memory, c.device, hold.memory, 0)
+    let view = c.view(image, format, 1, levels)?
+    c.textures.push(view)
+    (c.textures.len() - 1).to_u32()
+}
+fn shrunk(n: u32, level: u32) -> u32 { if n >> level == 0 { 1 } else { n >> level } }
+
+/// The set of four pictures one draw uses. Each different four is made once.
+fn Card.look_set(mut c: Card, maps: [u32; 4]) -> u64 needs { Native } fails { Error } {
+    for l in c.looks { if l.maps == maps { return l.set } }
+    let set = c.set(c.layouts[2])?
+    for i in 0..4u64 {
+        if maps[i].to_u64() >= c.textures.len() { fail .Frame }
+        let at = c.z.list([0, c.textures[maps[i].to_u64()], 5])
+        c.point(set, i.to_u32(), PICTURE, at, true)
+    }
+    c.looks.push(LookSet { maps: maps, set: set })
+    set
+}
+
+/// Draws one picture and starts copying it out. `read` waits for it.
+pub fn Card.draw(mut c: Card, light: [u32], bones: [u32], draws: [u32]) needs { Native } fails { Error } {
+    let count = draws.len() / RECORD
+    if c.vertices.buffer == 0 || light.len() != LIGHT || bones.len() > MOST_BONES * 16 || draws.len() % RECORD != 0 || count > MOST_DRAWS { fail .Frame }
+    c.rest()?
+    let _ = Native.put_words(c.light.at, light, LIGHT * 4)
+    let _ = Native.put_words(c.bones.at, bones, bones.len() * 4)
+    c.record()?
+    let clear = c.z.many([light[20], light[21], light[22], light[23], bits(1.0), 0, 0, 0, 0, 0, 0, 0])
+    let info = c.z.start(43)
+    c.z.u64(c.pass)
+    c.z.u64(c.frame)
+    for v in [0u32, 0, c.side, c.side, 3] { c.z.u32(v) }
+    c.z.u64(clear)
+    let _ = call(c.f.begin_pass, c.commands, info, 0)
+    let buffer = c.z.list([c.vertices.buffer])
+    let start = c.z.list([0])
+    let _ = call(c.f.use_vertices, c.commands, 0, 1, buffer, start)
+    let _ = call(c.f.use_indices, c.commands, c.indices.buffer, 0, 1)
+    let used = c.z.used
+    for i in 0..count {
+        c.z.used = used
+        let r = i * RECORD
+        let _ = Native.put_words(c.draws.at + i * STRIDE, draws[r..r + UNIFORM], UNIFORM * 4)
+        let kind = draws[r + KIND].to_u64()
+        if kind >= c.pipelines.len() { fail .Frame }
+        let to = r + UNIFORM
+        let look = c.look_set([draws[to + 4], draws[to + 5], draws[to + 6], draws[to + 7]])?
+        let sets = c.z.list([c.shared, c.each, look])
+        let offset = c.z.many([(i * STRIDE).to_u32()])
+        let _ = call(c.f.use_pipeline, c.commands, 0, c.pipelines[kind])
+        let _ = call(c.f.use_sets, c.commands, 0, c.layout, 0, 3, sets, 1, offset)
+        let _ = call(c.f.draw, c.commands, draws[to + 1].to_u64(), 1, draws[to].to_u64(), draws[to + 2].to_u64(), 0)
+    }
+    let _ = call(c.f.end_pass, c.commands)
+    let area = c.z.list([0])
+    for v in [0u32, 0, 1, 0, 0, 1, 0, 0, 0, c.side, c.side, 1] { c.z.u32(v) }
+    let _ = call(c.f.copy_out, c.commands, c.target, 6, c.readback.buffer, 1, area)
+    let ready = c.z.start(44)
+    for v in [0x1000u32, 0x2000, 0xffff_ffff, 0xffff_ffff] { c.z.u32(v) }
+    c.z.u64(c.readback.buffer)
+    c.z.u64(0)
+    c.z.u64(c.readback.size)
+    let _ = call(c.f.barrier, c.commands, 0x1000, 0x4000, 0, 0, 0, 1, ready, 0, 0)
+    c.send()?
+}
+
+/// Waits for the last picture and copies it out as RGBA rows, top first.
+pub fn Card.read(mut c: Card, mut into: [u8]) needs { Native } fails { Error } {
+    if into.len() != c.readback.size { fail .Frame }
+    c.rest()?
+    let _ = Native.get_bytes(mut into, c.readback.at, into.len())
+}

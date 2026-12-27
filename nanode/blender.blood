@@ -1,0 +1,57 @@
+/// Fixed Blender operations. Neither the command nor the Python comes from the queue.
+namespace nanode
+
+const OPTIX: str = """
+import bpy, sys
+p = bpy.context.preferences.addons['cycles'].preferences
+p.compute_device_type = 'OPTIX'
+p.refresh_devices()
+if not any(d.type == 'OPTIX' for d in p.devices):
+    raise RuntimeError('OptiX device required')
+for d in p.devices:
+    d.use = d.type == 'OPTIX'
+s = bpy.context.scene
+s.cycles.device = 'GPU'
+s.render.use_compositing = False
+s.render.use_sequencer = False
+"""
+
+const STILL: str = """
+s.render.filepath = sys.argv[-1]
+s.render.use_file_extension = False
+s.render.image_settings.file_format = 'PNG'
+bpy.ops.render.render(write_still=True)
+"""
+
+const BAKE: str = """
+import os, tempfile, zipfile
+settings = s.render.image_settings
+settings.file_format = 'OPEN_EXR'
+settings.color_mode = 'RGBA'
+settings.color_depth = '32'
+settings.exr_codec = 'ZIP'
+s.render.bake.target = 'IMAGE_TEXTURES'
+s.render.bake.use_selected_to_active = False
+with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(sys.argv[-1], 'w') as result:
+    for name in ('near', 'far'):
+        obj = s.objects[name]
+        image = bpy.data.images['light-' + name]
+        if not image.is_float or tuple(image.size) != (2048, 2048):
+            raise ValueError('Expected a 2048 square float target')
+        bpy.ops.object.select_all(action='DESELECT')
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        obj.data.uv_layers.active = obj.data.uv_layers['Light']
+        # Shared materials can still have the other object's target active.
+        for material in obj.data.materials:
+            nodes = material.node_tree.nodes
+            target = next(n for n in nodes if n.type == 'TEX_IMAGE' and n.image == image)
+            target.select = True
+            nodes.active = target
+        status = bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT', 'INDIRECT'}, use_clear=True)
+        if 'FINISHED' not in status:
+            raise RuntimeError('Bake failed: ' + name)
+        path = os.path.join(folder, name + '.exr')
+        image.save_render(path, scene=s)
+        result.write(path, name + '.exr')
+"""

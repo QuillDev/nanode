@@ -1,0 +1,98 @@
+/// Her run by the Nako app as a module's client part, in the folder with `model.vrm`. She says `click` when clicked and `at X Y` with her picture's corner in
+/// points whenever that changes, so what the app shows beside her keeps up with a drag. She moves when the app says a chat
+/// finished, failed or needs the owner, thinks while her own chat works, moves her mouth with the app's voice, and closes when her input does.
+namespace live
+
+@derive(std.Json)
+struct ChatNote { id: str, status: Option<str>, own: bool }
+
+/// Her move when one of the owner's chats changes. `was` is empty for a chat she hears of for the first time.
+fn reaction(was: Option<str>, now: str) -> Option<stage.Clip> {
+    if was.is_none() || was == .Some(now.clone()) { return .None }
+    match now {
+        "needs you" | "failed" => .Some(.Wave),
+        "done" => .Some(.Peace),
+        _ => .None,
+    }
+}
+
+/// Reads until the app closes the pipe or ends.
+fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    let rest = std.bytes.Bytes.new()
+    let known: Map<str, str> = Map.new()
+    let mine = ""
+    loop {
+        held.clear()
+        if (std.sys.Stdio.read_in(mut held) ?? 0) == 0 { break }
+        rest.push_bytes(held.view_of())
+        while rest.view_of().find_index({ c => c == '\n' }) is .Some(end) {
+            let line = std.text.from_utf8_lossy(rest.view_of()[..end])
+            rest.consume(end + 1)
+            if line.trim() == "quiet" { board.with_mutex { mut b => b.talking = false }; continue }
+            if line.starts_with("say ") {
+                let loud = std.num.parse_i64(line[4..].trim()) ?? continue
+                board.with_mutex { mut b => b.talking = true; b.voice = loud.to_f64() / 100.0 }
+                continue
+            }
+            if !line.starts_with("chat ") { continue }
+            let note = std.json.decode<ChatNote>(line[5..]) ?? continue
+            let now = note.status ?? ""
+            if note.own || note.id == mine {
+                mine = if note.own { note.id.clone() } else { "" }
+                let busy = note.own && now == "working"
+                board.with_mutex { mut b => b.thinking = busy }
+            }
+            let clip = if note.own { Option<stage.Clip>.None } else { reaction(known.lookup(note.id), now) }
+            known.insert(note.id.clone(), now)
+            if clip is .Some(c) { board.with_mutex { mut b => b.clip = .Some(c) } }
+        }
+    }
+    board.with_mutex { mut b => b.quit = true }
+}
+
+fn follow(args: Vec<str>) needs { std.sys.Host, std.tasks.Tasks, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    let at: Option<(i64, i64)> = if args.len() == 3 { .Some((std.num.parse_i64(args[1]) ?? fail .Frame, std.num.parse_i64(args[2]) ?? fail .Frame)) } else { .None }
+    let board = std.sync.Shared.new_mutex(Board {})
+    defer std.sync.Shared.release_mutex(move board)
+    scope {
+        let ears = fork { obey(board) }
+        let done = try { stay("model.vrm", at, board)?; Option<stage.Error>.None } catch { _ => .Some(stage.Error.Card) }
+        // Asks the other program to close the pipe, which ends the reading.
+        let _ = try std.sys.Stdio.write_out("bye\n")
+        ears.join_ok()
+        if done is .Some(e) { fail e }
+    }
+}
+
+fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    pane.sharp()
+    let f = pane.Float.open("nakoCompanion", "Nako", SIZE, false, at) ?? fail .Card
+    let card = stage.Card.open(f.side.to_u32())?
+    let bytes = std.sys.Fs.read(model)?
+    let avatar = stage.Avatar.new(mut card, bytes.view_of())?
+    let me = avatar.wake(seconds(), std.sys.Clock.now())
+    me.ask(.Wave)
+
+    let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
+    let told: Option<(i64, i64)> = .None
+    while f.listen() is .Some(senses) {
+        let (cue, quit, talking, voice, thinking) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit, b.talking, b.voice, b.thinking) }
+        if quit { return }
+        if cue is .Some(clip) { me.ask(clip) }
+        if senses.clicked {
+            // Windows gives the keyboard only to the program that was clicked, unless that one lets others take it.
+            let _ = pane.win(c"user32.dll", c"AllowSetForegroundWindow", 0xffff_ffff)
+            std.sys.Stdio.write_out("click\n")?
+        }
+        let here = f.place()
+        if told != .Some(here) {
+            told = .Some(here)
+            std.sys.Stdio.write_out("at ${here.0} ${here.1}\n")?
+        }
+        // The click opens the chat, so she doesn't answer it with a move.
+        avatar.live(mut card, mut me, seconds(), stage.Senses { clicked: false, talking: talking, voice: voice, thinking: thinking, ..senses })?
+        card.read(mut pixels)?
+        f.show(pixels)
+    }
+}

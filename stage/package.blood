@@ -1,0 +1,11 @@
+/// Draws the avatar on the graphics card with Vulkan, all in Blood.
+Package {
+    name: "stage"
+    version: "0.1.0"
+    entry: "stage.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["@indirect", "LoadLibraryExA", "GetProcAddress", "dlopen", "dlsym", "calloc", "memcpy"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

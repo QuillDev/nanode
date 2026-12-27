@@ -1,0 +1,115 @@
+/// File jobs share the render queue, but only workers advertising that tool can claim them.
+namespace queue
+
+pub const MAX_FILE: u64 = 68_719_476_736
+const BLOCK: u64 = 4_194_304
+
+pub fn valid_tool(name: str) -> bool {
+    for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    name.len() > 0 && name.len() <= 40
+}
+
+pub fn submit(tool: str, path: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clip = "gpu:$tool"
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"INSERT INTO jobs (clip) VALUES ($clip)")?
+        let id = tx.scalar<i64>(sql"SELECT last_insert_rowid()")?
+        let _ = tx.exec(sql"INSERT INTO inputs (job, path) VALUES ($id, $path)")?
+        id
+    }?
+}
+
+pub fn completed(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM jobs WHERE id = $id AND clip LIKE 'gpu:%' AND status = 'done'".scalar<i64>()? == 1
+}
+pub fn output(id: i64) -> str { "worker-state/$id-output" }
+
+/// The lease selects the files, never a path supplied by the worker. Serialize writes with reassignment.
+pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, data: [u8], total: u64 = 0, version: str = "") -> Vec<u8> needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
+    if offset > MAX_FILE || data.len() > BLOCK || data.len() > MAX_FILE - offset { fail Refused { code: 413 } }
+    sql.tx_write { mut tx =>
+        seen(tx, secret, "busy", now)?
+        let job = held(tx, lease)?
+        if !job.clip.starts_with("gpu:") { fail Refused { code: 409 } }
+        let id = job.id
+        let file = output(id)
+        if job.status == "done" && upload && data.len() == 0 && std.sys.Fs.stat(file)?.len == offset { return [] }
+        live(job, now)?
+        let until = now + LEASE_TIME
+        let _ = tx.exec(sql"UPDATE jobs SET expires = $until WHERE lease = $lease")?
+        if !upload {
+            let path = tx.scalar<str>(sql"SELECT path FROM inputs WHERE job = $id")?
+            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let info = std.sys.Fs.stat_fd(fd)?
+            if info.kind != .File || info.len > MAX_FILE || offset > info.len { fail Refused { code: 400 } }
+            if version != "" {
+                let tag = digest("$id:$path:${info.dev}:${info.inode}:${info.changed.ns}:${info.len}")
+                if version == "probe" { return std.bytes.of_str(std.json.encode(Source { size: info.len, tag: tag, name: std.path.file_name(path) ?? "" })) }
+                if version != tag { fail Refused { code: 409 } }
+            }
+            let left = info.len - offset
+            return std.sys.Fs.read_exact_at(fd, offset, if left < BLOCK { left } else { BLOCK })?
+        }
+        let received = tx.scalar<i64>(sql"SELECT received FROM inputs WHERE job = $id")?.to_u64()
+        if version == "growing" {
+            if job.clip != "gpu:av1-1080p" || total != 0 || data.len() != BLOCK || offset % BLOCK != 0 { fail Refused { code: 400 } }
+            store_block(tx, id, file, received, offset, MAX_FILE, data, true)?
+            return []
+        }
+        if total != 0 {
+            store_block(tx, id, file, received, offset, total, data)?
+            return []
+        }
+        if tx.scalar<i64>(sql"SELECT count(*) FROM blocks WHERE job = $id")? != 0 { fail Refused { code: 409 } }
+        if offset != received { fail Refused { code: 409 } }
+        if data.len() == 0 {
+            if offset == 0 || std.sys.Fs.stat(file)?.len != offset { fail Refused { code: 409 } }
+            let _ = tx.exec(sql"UPDATE jobs SET status = 'done' WHERE id = $id")?
+        } else {
+            let fd = std.sys.Fs.open(file, if offset == 0 { .ReadWriteCreateTrunc } else { .ReadWriteNoFollow })?
+            defer std.sys.Fs.close_quiet(move fd)
+            if std.sys.Fs.size(fd)? != offset { fail Refused { code: 409 } }
+            let _ = std.sys.Fs.write_at(fd, offset, data)?
+            let end = (offset + data.len()).to_i64()
+            let _ = tx.exec(sql"UPDATE inputs SET received = $end WHERE job = $id")?
+        }
+        []
+    }?
+}
+
+@derive(std.Json)
+struct Source { size: u64, tag: str, name: str }
+
+/// Each aligned range counts once, even when a lost response causes a retry.
+fn store_block(tx: sql.Tx, id: i64, file: str, received: u64, offset: u64, total: u64, data: [u8], growing: bool = false) needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
+    if total > MAX_FILE || offset > total { fail Refused { code: 400 } }
+    // Negative totals are provisional full blocks. Only a final-size request can seal the file.
+    let size = if growing { -1 } else { total.to_i64() }
+    let pos = offset.to_i64()
+    let expected = tx.scalar<i64>(sql"SELECT coalesce((SELECT max(total) FROM blocks WHERE job = $id), 0)")?
+    if (expected == 0 && received != 0) || (expected > 0 && expected != size) { fail Refused { code: 409 } }
+    if expected == -1 && !growing && std.sys.Fs.stat(file)?.len > total { fail Refused { code: 409 } }
+    if data.len() == 0 {
+        if offset != total || received != total || std.sys.Fs.stat(file)?.len != total { fail Refused { code: 409 } }
+        let _ = tx.exec(sql"DELETE FROM blocks WHERE job = $id")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'done' WHERE id = $id")?
+        return
+    }
+    let left = total - offset
+    if offset % BLOCK != 0 || data.len() != (if left < BLOCK { left } else { BLOCK }) { fail Refused { code: 400 } }
+    let fd = std.sys.Fs.open(file, if expected == 0 { .ReadWriteCreateTrunc } else { .ReadWriteNoFollow })?
+    defer std.sys.Fs.close_quiet(move fd)
+    if tx.exec(sql"INSERT OR IGNORE INTO blocks (job, pos, total) VALUES ($id, $pos, $size)")? == 0 {
+        // FFmpeg can patch earlier metadata when closing the Matroska file.
+        if !growing && tx.exec(sql"UPDATE blocks SET total = $size WHERE job = $id AND pos = $pos AND total = -1")? == 1 {
+            let _ = std.sys.Fs.write_at(fd, offset, data)?
+            return
+        }
+        if std.sys.Fs.read_exact_at(fd, offset, data.len())?.view_of() != data { fail Refused { code: 409 } }
+        return
+    }
+    let _ = std.sys.Fs.write_at(fd, offset, data)?
+    let n = data.len().to_i64()
+    let _ = tx.exec(sql"UPDATE inputs SET received = received + $n WHERE job = $id")?
+}
