@@ -1,4 +1,4 @@
-/// The window: what she is drawing, how the queue stands, and Pause.
+/// Current jobs, local history and pause controls.
 namespace nanode
 
 const WIDTH: f64 = 394.0
@@ -7,26 +7,17 @@ const PAGE: u32 = 0xf8f8fa
 const DARK: u32 = 0x18181b
 const PAUSE: u64 = 100
 const COPY: u64 = 101
-/// The pictures the window keeps.
 const FACE: u64 = 0
-const RENDER: u64 = 1
 
-struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, drawn: bool, copied: bool }
+struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool }
 
 fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     p.begin(PAGE)
     let title = if s.manual { "Paused" } else if s.full { "GPU paused" } else { s.title }
     let line = if s.manual { "Resume to continue processing jobs." } else if s.full { "Resumes when you leave full screen." } else { s.line }
-    if s.rows.len() > 0 {
+    if s.history { timeline(s, mut p) }
+    else if s.rows.len() > 0 {
         activity(s, mut p)
-    } else if s.code == "" && s.drawn && s.busy {
-        p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH)
-        p.round(22.0, 410.0, 350.0, 44.0, 22.0, DARK, PAGE)
-        p.words(title, 42.0, 412.0, 196.0, 20.0, 14.0, .Strong, 0xfafafa, false)
-        p.words(line, 42.0, 432.0, 196.0, 18.0, 12.0, .Plain, 0xa1a1aa, false)
-        p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 250.0, 414.0, 118.0, 36.0, 14.0, 0x3f3f46, 0x52525b, DARK)
-        p.finish()
-        return
     } else {
         let pairing = s.code != ""
         let y = if pairing { 64.0 } else { 118.0 }
@@ -38,7 +29,8 @@ fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
             p.button(COPY, if s.copied { "Copied" } else { "Copy ID" }, 147.0, 296.0, 100.0, 36.0, 14.0, DARK, 0x3f3f46, PAGE)
         }
     }
-    p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 22.0, 410.0, 350.0, 44.0, 14.0, if s.manual { 0xdb2777 } else { DARK }, if s.manual { 0xbe185d } else { 0x3f3f46 }, PAGE)
+    if !s.history { p.button(HISTORY, "History", 22.0, 410.0, 100.0, 44.0, 14.0, 0x3f3f46, DARK, PAGE) }
+    p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, if s.history { 22.0 } else { 132.0 }, 410.0, if s.history { 350.0 } else { 240.0 }, 44.0, 14.0, if s.manual { 0xdb2777 } else { DARK }, if s.manual { 0xbe185d } else { 0x3f3f46 }, PAGE)
     p.finish()
 }
 
@@ -80,22 +72,20 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         round(mut art)
         p.load(FACE, art.pixels, art.w.to_u64(), art.h.to_u64())
     }
-    let s = Screen { title: "", line: "", code: "", busy: false, manual: false, full: false, drawn: false, copied: false }
+    let s = Screen { title: "", line: "", code: "", busy: false, manual: false, full: false, copied: false }
     let copied = ""
     let hidden = false
     let shown = ""
     loop {
-        let pixels: Vec<u8> = []
         let (quit, raise, tray) = board.with_mutex { mut b =>
             s.title = b.title.clone()
             s.line = b.line.clone()
             s.code = b.code.clone()
             s.busy = b.busy || b.jobs.len() > 0
             s.rows = b.rows()
-            if s.rows.len() > 0 { s.drawn = false }
+            if s.history && s.revision != b.revision { s.events = b.events.clone(); s.revision = b.revision }
             s.manual = b.manual
             s.full = b.full && b.busy
-            if b.fresh && !hidden { pixels = std.mem.take(mut b.picture); b.fresh = false }
             let raised = b.raise
             b.raise = false
             (b.quit, raised, b.tray)
@@ -104,17 +94,16 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         s.copied = s.code != "" && copied == s.code
         if raise { hidden = false; s.selected = 0 }
         if !hidden {
-            if pixels.len() > 0 { p.load(RENDER, pixels, SIDE, SIDE); s.drawn = true }
             // Draws only when something the window shows has changed.
             let found = false
-            let key = ""
+            let key = "${s.history}|${s.offset}|${s.revision}|"
             for row in s.rows {
                 if row.id == s.selected { found = true }
                 key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
             }
             if !found { s.selected = 0 }
             let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.copied}|${p.scale()}|${p.hovered()}"
-            if pixels.len() > 0 || now != shown {
+            if now != shown {
                 draw(s, mut p)
                 if shown == "" { p.show(5) }
                 shown = now
@@ -122,10 +111,14 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         }
         if raise { p.raise() }
         for what in p.listen(if hidden { 200 } else if s.busy { 15 } else { 60 }) {
-            if what == BACK { s.selected = 0 }
+            if what == BACK { s.selected = 0; s.history = false }
+            if what == HISTORY { s.history = true; s.offset = 0; s.selected = 0 }
+            if what == OLDER && s.offset + PER_PAGE < s.events.len() { s.offset += PER_PAGE }
+            if what == NEWER && s.offset >= PER_PAGE { s.offset -= PER_PAGE }
             if what >= DETAILS && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
             if what == PAUSE {
                 let paused = board.with_mutex { mut b => b.manual = !b.manual; b.manual }
+                record(board, folder, if paused { "Paused" } else { "Resumed" })
                 std.sys.Fs.write_atomic(std.path.join(folder, "paused"), std.bytes.of_str(if paused { "yes" } else { "no" })) ?? ()
             }
             if what == COPY && p.to_clipboard(s.code) { copied = s.code.clone() }

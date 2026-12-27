@@ -10,21 +10,19 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     for e in entries {
         if e.kind != .File || !e.name.ends_with(".exe") { continue }
         let name = e.name[0..e.name.len() - 4].clone()
-        if name == "cycles" || name == "cycles-bake" || name == "av1-1080p" || name.len() == 0 || name.len() > 40 { continue }
-        let ok = true
-        for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { ok = false } }
-        if ok && tools.len() < 2000 { tools.push("gpu:$name,") }
+        if name == "avatar" || !custom(name) { continue }
+        if tools.len() < 2000 { tools.push("gpu:$name,") }
     }
     tools
 }
 
 /// Start directly, without cmd.exe. Suspend the same child while paused.
 fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
-    let name = job.clip[4..].clone()
+    let name = if job.clip.starts_with("gpu:") { job.clip[4..].clone() } else { "avatar" }
     let av1 = name == "av1-1080p"
     let cycles = name == "cycles" || name == "cycles-bake"
     let root = std.path.join(w.folder, "tools")
-    let exe = if av1 { std.path.join(root, "ffmpeg.exe") } else if cycles { std.path.join(root, r"blender\blender.exe") } else { std.path.join(std.path.join(root, "custom"), "$name.exe") }
+    let exe = if av1 { std.path.join(root, "ffmpeg.exe") } else if cycles { std.path.join(root, r"blender\blender.exe") } else { resolve(root, name) ?? fail Trouble.Drawing }
     let progress = "$output.progress"
     defer { if av1 { std.sys.Fs.remove(progress) ?? () } }
     let args = if av1 {
@@ -98,12 +96,13 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     w.download(board, job.lease, input, marker, details)?
     defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(marker) ?? () }
     w.enter(board, job, .Compute)?
+    record(board, w.folder, "#${job.id}  ${job.clip[4..]}  running")
     if std.sys.Fs.exists(output)? { std.sys.Fs.remove(output)? }
     let sent: Vec<[u8; 32]> = []
     board.with_mutex { mut b => b.busy = true; b.title = "${job.clip} · #${job.id}"; b.line = "Running" }
     scope {
         let stream = w.growing && job.clip == "gpu:av1-1080p"
-        let uploader = Worker { origin: w.origin.clone(), secret: w.secret.clone(), folder: "", tools: "", model: [], beat: 0, renewed: 0 }
+        let uploader = Worker { origin: w.origin.clone(), secret: w.secret.clone(), folder: "", tools: "", beat: 0, renewed: 0 }
         let early = fork {
             if stream { uploader.upload_growing(board, job, output) } else { [] }
         }
@@ -118,5 +117,6 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
         board.with_mutex { mut b => for slot in mut b.jobs { if slot.id == job.id { slot.output = size; slot.early = "" } } }
     }
     w.enter(board, job, .Upload)?
+    record(board, w.folder, "#${job.id}  ${job.clip[4..]}  uploading")
     w.upload(board, job.lease, output, sent)?
 }

@@ -21,7 +21,7 @@ fn serve(port: u16) needs { std.sys.Host, sql.Db } fails { Stop, std.sys.IoError
     let files = Files {
         origin: at.clone(), host: at[8..].clone(),
         page: std.sys.Fs.read_text("site/index.html")?, script: std.sys.Fs.read_text("site/site.js")?,
-        icon: std.sys.Fs.read("site/icon.png")?, model: std.sys.Fs.read("model.vrm")?,
+        icon: std.sys.Fs.read("site/icon.png")?, model: (if std.sys.Fs.exists("model.vrm")? { std.sys.Fs.read("model.vrm")? } else { [] }),
     }
     let live = std.sync.Shared.new_mutex(Live.new())
     defer std.sync.Shared.release_mutex(move live)

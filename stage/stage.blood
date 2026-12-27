@@ -8,22 +8,40 @@ fn word(b: [u8], at: u64) -> u64 {
     b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65_536 + b[at + 3].to_u64() * 16_777_216
 }
 
-/// `stage MODEL CLIP FRAME OUT.png`
+@derive(std.Json)
+struct Scene { clip: str, frame: Option<i64> }
+
+/// `stage MODEL CLIP FRAME OUT.png` or `avatar MODEL OUTPUT` with MODEL.json
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
     provide { std.Unsafe } { provide { Native } { still()? } }
 }
 
 fn still() needs { std.sys.Host, Native } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
     let args = std.os.args()
-    if args.len() != 4 { fail .Frame }
-    let .Some(clip) = Clip.named(args[1]) else { fail .Frame }
+    let worker = args.len() == 2
+    if !worker && args.len() != 4 { fail .Frame }
+    let scene = if worker { std.json.decode<Scene>(std.sys.Fs.read_text("${args[0]}.json")?)? }
+        else { Scene { clip: args[1].clone(), frame: .Some(std.num.parse_i64(args[2])?) } }
+    let .Some(clip) = Clip.named(scene.clip) else { fail .Frame }
     let side: u32 = 1000
     let card = Card.open(side)?
-    std.sys.Stdio.write_out("${card.name}\n")?
+    if worker { std.sys.write_text("${args[1]}.gpu", card.name)? } else { std.sys.Stdio.write_out("${card.name}\n")? }
     let model = std.sys.Fs.read(args[0])?
     let avatar = Avatar.new(mut card, model.view_of())?
-    avatar.show(mut card, clip, std.num.parse_u64(args[2])?.to_f64() / clip.frames().to_f64())?
     let pixels: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4, 0)
-    card.read(mut pixels)?
-    std.sys.Fs.write(args[3], image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
+    if scene.frame is .Some(at) {
+        if at < 0 { fail .Frame }
+        avatar.show(mut card, clip, at.to_f64() / clip.frames().to_f64())?
+        card.read(mut pixels)?
+        std.sys.Fs.write(if worker { args[1] } else { args[3] }, image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
+        return
+    }
+    let count = (clip.seconds() * 24.0).to_u64()
+    let video = Video.open(side.to_u64())?
+    for i in 0..count {
+        avatar.show(mut card, clip, i.to_f64() / count.to_f64())?
+        card.read(mut pixels)?
+        video.add(pixels)?
+    }
+    std.sys.Fs.write(args[1], video.finish()?)?
 }
