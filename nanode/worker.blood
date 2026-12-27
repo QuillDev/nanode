@@ -68,10 +68,12 @@ fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>) -> str {
 fn quitting(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool { board.with_mutex { mut b => b.quit } }
 
 /// Waits while paused, and keeps the queue told. Fails when the job was lost meanwhile.
-fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, child: u64 = 0, suspend: u64 = 0, resume: u64 = 0) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+    let frozen = false
     loop {
         if quitting(board) { fail Trouble.Quit }
         let why = stopped(board)
+        if child != 0 && why != "" && !frozen { frozen = stage.call(suspend, child) == 0 }
         if seconds() >= w.beat && (lease != "" || why != "") {
             w.beat = seconds() + BEAT
             try {
@@ -83,7 +85,10 @@ fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, le
             }
         }
         if lease != "" && seconds() > w.renewed + LEASE { fail Trouble.Refused { code: 409 } }
-        if why == "" { return }
+        if why == "" {
+            if frozen && stage.call(resume, child) != 0 { fail Trouble.Drawing }
+            return
+        }
         nap(250)
     }
 }

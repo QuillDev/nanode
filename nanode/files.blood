@@ -18,53 +18,61 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     tools
 }
 
-/// Start directly, without cmd.exe. Stop on pause and restart from the local input when idle again.
+/// Start directly, without cmd.exe. Suspend the same child while paused.
 fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
     let name = job.clip[4..].clone()
     let av1 = name == "av1-1080p"
     let cycles = name == "cycles" || name == "cycles-bake"
     let root = std.path.join(w.folder, "tools")
     let exe = if av1 { std.path.join(root, "ffmpeg.exe") } else if cycles { std.path.join(root, r"blender\blender.exe") } else { std.path.join(std.path.join(root, "custom"), "$name.exe") }
+    let progress = std.path.join(w.folder, "encode-progress")
+    defer { if av1 { std.sys.Fs.remove(progress) ?? () } }
     let args = if av1 {
-        "-nostdin -y -protocol_whitelist file -f matroska -i \"$input\" -map 0 -c copy -c:v:0 av1_nvenc -preset p6 -rc vbr -cq 24 -b:v 0 -filter:v:0 scale=-2:1080:flags=lanczos,format=p010le -f matroska \"$output\""
+        "-nostdin -y -nostats -progress \"$progress\" -stats_period 1 -hwaccel cuda -hwaccel_output_format cuda -protocol_whitelist file -f matroska -i \"$input\" -map 0 -c copy -c:v:0 av1_nvenc -preset p4 -rc vbr -cq 24 -b:v 0 -filter:v:0 scale_cuda=-2:1080:interp_algo=lanczos:format=p010le -f matroska \"$output\""
     } else if cycles {
         let action = if name == "cycles-bake" { BAKE } else { STILL }
         "--background --factory-startup --disable-autoexec \"$input\" -E CYCLES --python-exit-code 1 --python-expr \"$OPTIX\n$action\" -- \"$output\""
     } else { "\"$input\" \"$output\"" }
     if exe.len() + args.len() > 30_000 { fail Trouble.Drawing }
+    w.ready(board, job.lease)?
+    std.sys.Fs.remove(output) ?? ()
+    if av1 { std.sys.Fs.remove(progress) ?? () }
+    let meter = Meter { total: if av1 { movie_length(input) ?? 0 } else { 0 }, start: seconds() }
+    let nt = stage.library(c"ntdll.dll")
+    let suspend = stage.symbol(nt, c"NtSuspendProcess") ?? fail Trouble.Drawing
+    let resume = stage.symbol(nt, c"NtResumeProcess") ?? fail Trouble.Drawing
+    let z = stage.Zone.new(131_072) ?? fail Trouble.Drawing
+    let startup = z.align(8)
+    z.u32(104)
+    let _ = z.zeros(96)
+    let info = z.zeros(24)
+    let program = z.text(exe)
+    let cmd = z.text("\"$exe\" $args")
+    if !pane.yes(pane.win(c"kernel32.dll", c"CreateProcessW", program, cmd, 0, 0, 0, 0x08000000, 0, 0, startup, info)) { fail Trouble.Drawing }
+    let child = stage.peek64(info)
+    let _ = pane.win(c"kernel32.dll", c"CloseHandle", stage.peek64(info + 8))
+    defer { let _ = pane.win(c"kernel32.dll", c"CloseHandle", child) }
+    let finished = false
+    defer {
+        if !finished {
+            let _ = pane.win(c"kernel32.dll", c"TerminateProcess", child, 1)
+            let _ = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 5000)
+        }
+    }
     loop {
-        w.ready(board, job.lease)?
-        std.sys.Fs.remove(output) ?? ()
-        let z = stage.Zone.new(131_072) ?? fail Trouble.Drawing
-        let startup = z.align(8)
-        z.u32(104)
-        let _ = z.zeros(96)
-        let info = z.zeros(24)
-        let program = z.text(exe)
-        let cmd = z.text("\"$exe\" $args")
-        if !pane.yes(pane.win(c"kernel32.dll", c"CreateProcessW", program, cmd, 0, 0, 0, 0x08000000, 0, 0, startup, info)) { fail Trouble.Drawing }
-        let child = stage.peek64(info)
-        let _ = pane.win(c"kernel32.dll", c"CloseHandle", stage.peek64(info + 8))
-        defer { let _ = pane.win(c"kernel32.dll", c"CloseHandle", child) }
-        let finished = false
-        defer {
-            if !finished {
-                let _ = pane.win(c"kernel32.dll", c"TerminateProcess", child, 1)
-                let _ = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 5000)
-            }
+        let state = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 250) % 4_294_967_296
+        if state == 0 {
+            finished = true
+            let code = z.zeros(8)
+            if !pane.yes(pane.win(c"kernel32.dll", c"GetExitCodeProcess", child, code)) || stage.peek32(code) != 0 { fail Trouble.Drawing }
+            return
         }
-        loop {
-            let state = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 250) % 4_294_967_296
-            if state == 0 {
-                finished = true
-                let code = z.zeros(8)
-                if !pane.yes(pane.win(c"kernel32.dll", c"GetExitCodeProcess", child, code)) || stage.peek32(code) != 0 { fail Trouble.Drawing }
-                return
-            }
-            if state != 258 { fail Trouble.Drawing }
-            if stopped(board) != "" { break }
-            w.ready(board, job.lease)?
-        }
+        if state != 258 { fail Trouble.Drawing }
+        if av1 { meter.update(board, progress) }
+        let since = seconds()
+        let paused = stopped(board) != ""
+        w.ready(board, job.lease, child, suspend, resume)?
+        if paused { meter.paused += seconds() - since }
     }
 }
 
