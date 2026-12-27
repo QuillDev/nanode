@@ -22,7 +22,7 @@ struct Hello { paired: bool, id: Option<str> }
 struct Job { id: i64, clip: str, frame: Option<i64>, lease: str }
 
 struct Artist { card: stage.Card, avatar: stage.Avatar }
-struct Worker { origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
+struct Worker { tools: str, origin: str, folder: str, secret: str, model: Vec<u8>, beat: u64, renewed: u64 }
 
 fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
 fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
@@ -31,7 +31,7 @@ fn say(board: std.sync.Shared<std.sync.Mutex<Board>>, title: str, line: str = ""
     board.with_mutex { mut b => b.title = title.clone(); b.line = line.clone(); b.code = code.clone() }
 }
 
-fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "") -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
+fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "", offset: u64 = 0) -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
     let r = http.ClientRequest.new(method, "${w.origin}/render/v1/$path")
         .with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 120_000, idle_ms: 60_000 })
         .with_max_response_bytes(MOST_MODEL)
@@ -39,6 +39,8 @@ fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", mo
         r = r.with_header("X-Render-Client", "1")?.with_header("Origin", w.origin)?.with_header("Sec-Fetch-Site", "same-origin")?
         if w.secret != "" { r = r.with_header("Cookie", "__Host-nanode=${w.secret}")? }
         if lease != "" { r = r.with_header("X-Lease", lease)? }
+        if path == "next" { r = r.with_header("X-GPU-Tools", w.tools)? }
+        if path == "input" || path == "output" { r = r.with_header("X-Offset", "$offset")? }
         if gpu != "" { r = r.with_header("X-Render-GPU", gpu)? }
         if body.len() > 0 { r = r.with_bytes_body(move body) }
         http.Client.execute(r)?
@@ -113,12 +115,20 @@ fn Worker.render(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, m
     video.finish() ?? fail Trouble.Drawing
 }
 
-fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut a: Artist, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut artists: Vec<Artist>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
     w.renewed = seconds()
     w.beat = seconds() + BEAT
     board.with_mutex { mut b => b.busy = true; b.title = "Rendering ${job.clip}"; b.line = "" }
     defer board.with_mutex { mut b => b.busy = false }
-    let made = try { w.render(board, mut a, job)? } catch {
+    let made = try {
+        if job.clip.starts_with("gpu:") {
+            board.with_mutex { mut b => b.title = job.clip.clone() }
+            try { w.file_job(board, job)? } catch { std.sys.IoError { .. } => fail Trouble.Drawing, _ => ? }
+            return
+        }
+        if artists.len() == 0 { artists.push(w.load()?) }
+        w.render(board, mut artists[0], job)?
+    } catch {
         Trouble.Drawing => {
             let _: Option<Vec<u8>> = try w.ask(.Post, "fail", job.lease)
             fail Trouble.Drawing
@@ -128,7 +138,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
     let tries: u64 = 0
     loop {
         w.ready(board, job.lease)?
-        try { let _ = w.ask(.Post, "finish", job.lease, made.clone(), a.card.name)?; return } catch {
+        try { let _ = w.ask(.Post, "finish", job.lease, made.clone(), artists[0].card.name)?; return } catch {
             Trouble.Refused { code } => if code < 500 || tries >= 3 { fail Trouble.Refused { code: code } },
             e => if tries >= 3 { fail e },
         }
@@ -139,7 +149,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
 
 /// Runs until the window asks it to quit.
 pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
-    let w = Worker { origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), model: [], beat: 0, renewed: 0 }
+    let w = Worker { tools: installed(folder), origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), model: [], beat: 0, renewed: 0 }
     // Empty until the model has loaded.
     let artists: Vec<Artist> = []
     let paired = false
@@ -156,13 +166,9 @@ pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Boar
                 board.with_mutex { mut b => b.paired = true }
             }
             w.ready(board, "")?
-            if artists.len() == 0 {
-                say(board, "Loading model…")
-                artists.push(w.load()?)
-            }
             say(board, "Ready", "You can close this window")
             let given = std.json.decode_bytes<Option<Job>>(w.ask(.Post, "next")?.view_of()) ?? fail Trouble.Offline
-            if given is .Some(job) { w.take(board, mut artists[0], job)? }
+            if given is .Some(job) { w.take(board, mut artists, job)? }
         } catch {
             Trouble.Quit => return,
             Trouble.Refused { code: 409 } => {}

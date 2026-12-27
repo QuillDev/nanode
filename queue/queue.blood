@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL DEFAULT 'queued', lease TEXT UNIQUE, expires INTEGER, result BLOB, gpu TEXT
 );
 CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS inputs (job INTEGER PRIMARY KEY, path TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS cues (id INTEGER PRIMARY KEY, clip TEXT NOT NULL, created INTEGER NOT NULL);
 """
 
@@ -31,7 +32,7 @@ struct Device { id: str, approved: i64, created: i64 }
 @derive(sql.Row, std.Json)
 pub struct Job { pub id: i64, pub clip: str, pub frame: Option<i64>, pub lease: str }
 @derive(sql.Row)
-struct Held { status: str, frame: Option<i64>, expires: Option<i64> }
+struct Held { id: i64, clip: str, status: str, frame: Option<i64>, expires: Option<i64> }
 
 pub struct Hello { pub id: str, pub paired: bool, pub secret: str }
 @derive(Copy, Eq)
@@ -131,20 +132,21 @@ fn seen(tx: sql.Tx, secret: str, state: str, now: i64) needs { sql.Db } fails { 
 }
 
 /// Hands out the oldest waiting job, one at a time. A job that expires three times has failed.
-pub fn next(secret: str, now: i64) -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
+pub fn next(secret: str, now: i64, tools: str = "") -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
     let lease = random(24)?
     sql.tx_write { mut tx =>
         seen(tx, secret, "next", now)?
         let _ = tx.exec(sql"UPDATE jobs SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END, lease = NULL WHERE status = 'running' AND expires <= $now")?
         if tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running'")? > 0 { return .None }
         let until = now + LEASE_TIME
-        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued')")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (clip NOT LIKE 'gpu:%' OR instr($tools, ',' || clip || ',') > 0))")?
+        let _ = tx.exec(sql"UPDATE inputs SET received = 0 WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         tx.query_opt<Job>(sql"SELECT id, clip, frame, lease FROM jobs WHERE lease = $lease")?
     }?
 }
 
 fn held(tx: sql.Tx, lease: str) -> Held needs { sql.Db } fails { sql.Error, Refused } {
-    let .Some(job) = tx.query_opt<Held>(sql"SELECT status, frame, expires FROM jobs WHERE lease = $lease")? else { fail Refused { code: 409 } }
+    let .Some(job) = tx.query_opt<Held>(sql"SELECT id, clip, status, frame, expires FROM jobs WHERE lease = $lease")? else { fail Refused { code: 409 } }
     job
 }
 fn live(job: Held, now: i64) fails { Refused } {
@@ -168,6 +170,7 @@ pub fn finish(secret: str, lease: str, data: Vec<u8>, gpu: str, now: i64) needs 
     sql.tx_write { mut tx =>
         seen(tx, secret, "finish", now)?
         let job = held(tx, lease)?
+        if job.clip.starts_with("gpu:") { fail Refused { code: 409 } }
         let bytes = sql.Val.Bytes(data.clone())
         if job.status == "done" {
             if tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE lease = $lease AND result = $bytes")? == 1 { return }
@@ -190,9 +193,9 @@ pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.E
 }
 
 /// True only when `next` has something to hand out, so a held request can't end early and spin.
-pub fn waiting(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn waiting(now: i64, tools: str = "") -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now".scalar<i64>()? == 0
-        && sql"SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')".scalar<i64>()? > 0
+        && sql"SELECT count(*) FROM jobs WHERE status IN ('queued', 'running') AND (clip NOT LIKE 'gpu:%' OR instr($tools, ',' || clip || ',') > 0)".scalar<i64>()? > 0
 }
 
 @derive(sql.Row)
@@ -209,13 +212,13 @@ pub fn overview(now: i64) -> Overview needs { sql.Db } fails { sql.Error } {
         .Some(d) => .Some(Computer { id: d.id.clone(), state: d.state.clone(), idle: now - (d.last_seen ?? 0), gpu: d.gpu.clone() }),
         .None => .None,
     }
-    Overview { pc: pc, jobs: sql"SELECT id, clip, frame, status FROM jobs ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
+    Overview { pc: pc, jobs: sql"SELECT id, clip, frame, status FROM jobs WHERE clip NOT LIKE 'gpu:%' ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
 }
 
 @derive(sql.Row)
 pub struct Render { pub clip: str, pub frame: Option<i64>, pub result: Vec<u8> }
 pub fn result(id: i64) -> Option<Render> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT clip, frame, result FROM jobs WHERE id = $id AND status = 'done'".query_opt<Render>()?
+    sql"SELECT clip, frame, result FROM jobs WHERE id = $id AND status = 'done' AND result IS NOT NULL".query_opt<Render>()?
 }
 
 @derive(sql.Row)

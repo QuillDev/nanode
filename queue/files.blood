@@ -1,0 +1,64 @@
+/// File jobs share the render queue, but only workers advertising that tool can claim them.
+namespace queue
+
+pub const MAX_FILE: u64 = 68_719_476_736
+const BLOCK: u64 = 4_194_304
+
+pub fn valid_tool(name: str) -> bool {
+    for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    name.len() > 0 && name.len() <= 40
+}
+
+pub fn submit(tool: str, path: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clip = "gpu:$tool"
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"INSERT INTO jobs (clip) VALUES ($clip)")?
+        let id = tx.scalar<i64>(sql"SELECT last_insert_rowid()")?
+        let _ = tx.exec(sql"INSERT INTO inputs (job, path) VALUES ($id, $path)")?
+        id
+    }?
+}
+
+pub fn completed(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM jobs WHERE id = $id AND clip LIKE 'gpu:%' AND status = 'done'".scalar<i64>()? == 1
+}
+pub fn output(id: i64) -> str { "worker-state/$id-output" }
+
+/// The lease selects the files, never a path supplied by the worker. Serialize writes with reassignment.
+pub fn transfer(secret: str, lease: str, now: i64, offset: u64, upload: bool, data: [u8]) -> Vec<u8> needs { sql.Db, std.sys.Fs } fails { sql.Error, Refused, std.sys.IoError } {
+    if offset > MAX_FILE || data.len() > BLOCK || data.len() > MAX_FILE - offset { fail Refused { code: 413 } }
+    sql.tx_write { mut tx =>
+        seen(tx, secret, "busy", now)?
+        let job = held(tx, lease)?
+        if !job.clip.starts_with("gpu:") { fail Refused { code: 409 } }
+        let id = job.id
+        let file = output(id)
+        if job.status == "done" && upload && data.len() == 0 && std.sys.Fs.stat(file)?.len == offset { return [] }
+        live(job, now)?
+        let until = now + LEASE_TIME
+        let _ = tx.exec(sql"UPDATE jobs SET expires = $until WHERE lease = $lease")?
+        if !upload {
+            let path = tx.scalar<str>(sql"SELECT path FROM inputs WHERE job = $id")?
+            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let info = std.sys.Fs.stat_fd(fd)?
+            if info.kind != .File || info.len > MAX_FILE || offset > info.len { fail Refused { code: 400 } }
+            let left = info.len - offset
+            return std.sys.Fs.read_exact_at(fd, offset, if left < BLOCK { left } else { BLOCK })?
+        }
+        let received = tx.scalar<i64>(sql"SELECT received FROM inputs WHERE job = $id")?.to_u64()
+        if offset != received { fail Refused { code: 409 } }
+        if data.len() == 0 {
+            if offset == 0 || std.sys.Fs.stat(file)?.len != offset { fail Refused { code: 409 } }
+            let _ = tx.exec(sql"UPDATE jobs SET status = 'done' WHERE id = $id")?
+        } else {
+            let fd = std.sys.Fs.open(file, if offset == 0 { .ReadWriteCreateTrunc } else { .ReadWriteNoFollow })?
+            defer std.sys.Fs.close_quiet(move fd)
+            if std.sys.Fs.size(fd)? != offset { fail Refused { code: 409 } }
+            let _ = std.sys.Fs.write_at(fd, offset, data)?
+            let end = (offset + data.len()).to_i64()
+            let _ = tx.exec(sql"UPDATE inputs SET received = $end WHERE job = $id")?
+        }
+        []
+    }?
+}

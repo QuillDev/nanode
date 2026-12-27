@@ -12,7 +12,7 @@ Blood's TLS and cryptography are unaudited.
 
 ## Build the app
 
-No model ships here. The app downloads the queue's once it is paired. You need Blood, LLVM and the Windows SDK from `xwin`.
+No model ships here. The app downloads the model on its first avatar job. You need Blood, LLVM and the Windows SDK from `xwin`.
 
 ```sh
 NANODE_ORIGIN=https://render.example.org ./build.sh
@@ -33,6 +33,14 @@ Run it from a private folder holding your own `model.vrm`, which must match the 
 From the same folder, `target/nanode setup` prints a link that makes one passkey for the website. The other commands are `status`, `approve ID`, `revoke`, `add CLIP [--frame N]`, `cue CLIP` and `get ID`.
 
 One PC is paired at a time, by the ID its window shows. Only approve an ID you read there yourself. Closing the window keeps it working in the tray, and it pauses while another app fills the screen.
+
+## File jobs
+
+On the queue host, run `target/nanode gpu av1-1080p /path/episode.mkv` or `target/nanode gpu cycles /path/packed.blend`. Leave the source unchanged until `status` says done. `get ID` prints the returned file's path. Each direction is limited to 64 GiB, transferred in 4 MiB blocks. Pausing during computation stops the tool and restarts it from the local input when idle.
+
+On the paired PC, put an NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\tools\ffmpeg.exe` and unpack portable Blender under `tools\blender` so it contains `blender.exe`. Restart nanode after changing tools. AV1 returns a 10-bit 1080p MKV, copying the other tracks. Cycles returns a PNG of the saved frame using OptiX without compositing or sequencing. Only submit trusted, packed scenes.
+
+To offer another operation, install a trusted standalone `tools\custom\name.exe` on the PC. Use 1 to 40 lowercase letters, digits or hyphens. It receives just two local paths (input, output), must write one nonempty file and exit zero. It runs as the signed-in user, not in a sandbox. Never install a shell or interpreter as a tool. Unavailable operations wait in the queue.
 
 ## Test
 

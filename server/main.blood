@@ -1,7 +1,7 @@
 /// `serve` runs the website. The other commands work on the same queue while it runs.
 namespace server
 
-const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | cue CLIP | get ID"
+const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke | add CLIP [--frame N] | cue CLIP | gpu TOOL INPUT | get ID"
 struct Stop { why: str }
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
@@ -77,8 +77,17 @@ fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, s
         if stage.Clip.named(args[1]) is .None { fail Stop { why: "No such clip" } }
         return queue.cue(args[1], now())?
     }
+    if command == "gpu" && n == 3 {
+        let tool = args[1].clone()
+        if !queue.valid_tool(tool) { fail Stop { why: "Use a lowercase tool name" } }
+        let path = std.sys.Fs.resolve(args[2])?
+        let info = std.sys.Fs.stat(path)?
+        if info.kind != .File || info.len == 0 || info.len > queue.MAX_FILE { fail Stop { why: "Expected a nonempty file up to 64 GiB" } }
+        return say("${queue.submit(tool, path)?}")
+    }
     if command == "get" && n == 2 {
         let id = std.num.parse_i64(args[1]) ?? fail Stop { why: USAGE }
+        if queue.completed(id)? { return say(queue.output(id)) }
         let made = queue.result(id)? ?? fail Stop { why: "No completed render for that ID" }
         let file = "worker-state/$id-${made.clip}.${if made.frame is .None { "mp4" } else { "png" }}"
         std.sys.Fs.write_atomic(file, made.result)?

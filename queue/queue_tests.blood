@@ -66,3 +66,30 @@ test "a move is made once, the newest wins, and a late one is dropped" {
         assert take_cue(1000 + CUE_TIME + 1)? is .None
     }
 }
+
+test "a file job waits for its tool and only its current lease can return a complete file" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        prepare()?
+        std.sys.Fs.create_dir("worker-state")?
+        std.sys.Fs.write("source", [1, 2, 3])?
+        let pc = hello("", 1000)?
+        assert approve(pc.id, 1001)?
+        let id = submit("upscale", "source")?
+        assert !waiting(1002)?
+        assert next(pc.secret, 1002, ",gpu:upscale2,")? is .None
+        let tools = ",gpu:upscale,"
+        assert waiting(1002, tools)?
+        let old = next(pc.secret, 1002, tools)? ?? { assert false; return }
+        assert old.id == id && old.clip == "gpu:upscale"
+        assert transfer(pc.secret, old.lease, 1003, 1, false, [])? == [2, 3]
+        let _ = transfer(pc.secret, old.lease, 1004, 0, true, [9])?
+        let job = next(pc.secret, 1100, tools)? ?? { assert false; return }
+        let stale: Option<Vec<u8>> = try transfer(pc.secret, old.lease, 1101, 1, true, [])
+        let short: Option<Vec<u8>> = try transfer(pc.secret, job.lease, 1101, 1, true, [])
+        assert stale is .None && short is .None && !completed(id)?
+        let _ = transfer(pc.secret, job.lease, 1102, 0, true, [4, 5])?
+        let _ = transfer(pc.secret, job.lease, 1103, 2, true, [6])?
+        let _ = transfer(pc.secret, job.lease, 1104, 3, true, [])?
+        assert completed(id)? && std.sys.Fs.read(output(id))? == [4, 5, 6]
+    }
+}
