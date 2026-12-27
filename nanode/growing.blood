@@ -1,0 +1,52 @@
+namespace nanode
+
+/// Borrow idle upload bandwidth during an encode. Finished jobs have priority.
+fn Worker.upload_growing(w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, output: str) -> Vec<[u8; 32]> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let sent: Vec<[u8; 32]> = []
+    loop {
+        let available: Option<bool> = board.with_mutex { mut b =>
+            if b.quit { return .None }
+            let running = false
+            let free = !b.manual
+            for slot in b.jobs {
+                if slot.id == job.id && slot.phase == .Compute { running = true }
+                if slot.phase == .Upload { free = false }
+            }
+            if running { .Some(free) } else { .None }
+        }
+        let .Some(free) = available else { break }
+        let at = sent.len() * BLOCK
+        if !free || (std.sys.Fs.stat(output) ?? { nap(150); continue }).len < at + BLOCK { nap(150); continue }
+        let fd = std.sys.Fs.open(output, .Read) ?? { nap(150); continue }
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd) ?? break
+        if size > 68_719_476_736 { break }
+        let batch: Vec<http.ClientRequest> = []
+        let hashes: Vec<[u8; 32]> = []
+        let began = std.sys.Clock.now()
+        for i in 0..LANES {
+            let pos = at + i * BLOCK
+            if pos + BLOCK > size { break }
+            let data = std.sys.Fs.read_exact_at(fd, pos, BLOCK) ?? break
+            let r = w.request(.Post, "output", job.lease, "", pos) ?? break
+            r = r.with_header("X-Source", "growing") ?? break
+            hashes.push(std.hash.blake3(data.view_of()))
+            batch.push(r.with_bytes_body(move data))
+        }
+        if batch.len() == 0 { break }
+        let replies = http.Client.execute_all(batch.view_of(), LANES)
+        for reply in replies {
+            let .Ok { value } = reply else { return sent }
+            if value.status != 200 { return sent }
+            sent.push(hashes[sent.len() - at / BLOCK])
+        }
+        let ms = (std.sys.Clock.now() - began) / 1_000_000 + 1
+        let bytes = sent.len() * BLOCK
+        board.with_mutex { mut b =>
+            for slot in mut b.jobs {
+                if slot.id == job.id { slot.early = "Uploading ${bytes / 1_000_000} MB · ${(bytes - at) / ms / 1000} MB/s" }
+            }
+        }
+    }
+    sent
+}

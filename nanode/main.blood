@@ -18,9 +18,11 @@ pub fn main() needs { std.sys.Host } {
         let paused = (std.sys.Fs.read_text(std.path.join(folder, "paused")) ?? "") == "yes"
         let board = std.sync.Shared.new_mutex(Board { manual: paused })
         defer std.sync.Shared.release_mutex(move board)
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: near, allow_private_ips: near }) } {
+        provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near }) } {
             scope {
-                let worker = fork { work(origin, folder, board) }
+                let worker = fork { work(origin, folder, board, true) }
+                let second = fork { work(origin, folder, board, false) }
+                let third = fork { work(origin, folder, board, false) }
                 let tray = fork { run_tray(board) }
                 if !show(folder, board) {
                     z.clear()
@@ -31,6 +33,8 @@ pub fn main() needs { std.sys.Host } {
                 board.with_mutex { mut b => b.quit = true }
                 tray.join_ok()
                 worker.join_ok()
+                second.join_ok()
+                third.join_ok()
             }
         }
     } }

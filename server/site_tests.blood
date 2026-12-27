@@ -11,7 +11,7 @@ test "strangers can't pair, unpair, look or take work" {
     let live = std.sync.Shared.new_mutex(Live.new())
     defer std.sync.Shared.release_mutex(move live)
     let files = Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: [1, 2, 3] }
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.MemFs, sql.sqlite.Memory } {
         queue.prepare()?
         prepare()?
         provide { Web(files, live) } {
@@ -38,6 +38,34 @@ test "strangers can't pair, unpair, look or take work" {
             assert web.call(ask("/api/cue", mine, PAGE_ORIGIN)).body_text()? == "\"wave\""
             let job = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN))
             assert job.status == 200 && job.body_text()?.contains("\"clip\":\"hop\"")
+        }
+    }
+}
+
+test "a paired tool downloads the source and returns its file in blocks" {
+    let live = std.sync.Shared.new_mutex(Live.new())
+    defer std.sync.Shared.release_mutex(move live)
+    let files = Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: [] }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.MemFs, sql.sqlite.Memory } {
+        queue.prepare()?
+        std.sys.Fs.create_dir("worker-state")?
+        std.sys.write_text("scene", "source")?
+        let id = queue.submit("cycles", "scene")?
+        let pc = queue.hello("", now())?
+        let mine = "__Host-nanode=${pc.secret}"
+        assert queue.approve(pc.id, now())?
+        provide { Web(files, live) } {
+            let web = http.TestServer.new()?
+            let response = web.call(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))
+            let job = std.json.decode<queue.Job>(response.body_text()?)?
+            assert job.id == id
+            let input = "/render/v1/input"
+            let output = "/render/v1/output"
+            assert web.call(ask(input, "", PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0")).status == 403
+            assert web.call(ask(input, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0")).body_text()? == "source"
+            assert web.call(ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "0").body_text("abc")).status == 200
+            assert web.call(ask(output, mine, PAGE_ORIGIN).header("X-Lease", job.lease).header("X-Offset", "3")).status == 200
+            assert queue.completed(id)? && std.sys.Fs.read_text(queue.output(id))? == "abc"
         }
     }
 }
