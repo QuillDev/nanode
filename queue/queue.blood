@@ -13,10 +13,10 @@ CREATE TABLE IF NOT EXISTS devices (
   digest TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
   approved INTEGER NOT NULL DEFAULT 0, last_seen INTEGER, state TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS only_one ON devices(approved) WHERE approved = 1;
+DROP INDEX IF EXISTS only_one;
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, clip TEXT NOT NULL, frame INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'queued', lease TEXT UNIQUE, expires INTEGER, result BLOB, gpu TEXT
+  status TEXT NOT NULL DEFAULT 'queued', lease TEXT UNIQUE, expires INTEGER, result BLOB, gpu TEXT, device TEXT
 );
 CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
 CREATE TABLE IF NOT EXISTS inputs (job INTEGER PRIMARY KEY, path TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0);
@@ -44,8 +44,11 @@ struct Column { name: str }
 /// Makes the tables, and brings an older queue up to date.
 pub fn prepare() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SCHEMA)?
-    for c in sql"PRAGMA table_info(devices)".query_as<Column>()? { if c.name == "gpu" { return } }
-    sql.exec_script("ALTER TABLE devices ADD COLUMN gpu TEXT")?
+    let gpu = false
+    for c in sql"PRAGMA table_info(devices)".query_as<Column>()? { if c.name == "gpu" { gpu = true } }
+    if !gpu { sql.exec_script("ALTER TABLE devices ADD COLUMN gpu TEXT")? }
+    for c in sql"PRAGMA table_info(jobs)".query_as<Column>()? { if c.name == "device" { return } }
+    sql.exec_script("ALTER TABLE jobs ADD COLUMN device TEXT")?
 }
 
 fn hex(bytes: [u8], digits: [u8]) -> str {
@@ -87,10 +90,10 @@ pub fn hello(secret: str, now: i64) -> Hello needs { sql.Db, std.sys.Random } fa
     }?
 }
 
-/// Pairs the one computer showing `id`. False when there is no such request, or one is already paired.
+/// Pairs the computer showing `id`. False when there is no such request.
 pub fn approve(id: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let since = now - PENDING_TIME
-    sql"UPDATE devices SET approved = 1 WHERE id = $id AND created > $since AND NOT EXISTS (SELECT 1 FROM devices WHERE approved = 1)".exec()? == 1
+    sql"UPDATE devices SET approved = 1 WHERE id = $id AND approved = 0 AND created > $since".exec()? == 1
 }
 
 /// Forgets every computer and puts unfinished work back.
@@ -139,13 +142,14 @@ pub enum Support { FilesOnly, WithAvatar }
 pub fn next(secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> Option<Job> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, Refused } {
     let avatar = support is .WithAvatar
     let lease = random(24)?
+    let d = digest(secret)
     sql.tx_write { mut tx =>
         seen(tx, secret, "next", now)?
         let _ = tx.exec(sql"UPDATE jobs SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END, lease = NULL WHERE status = 'running' AND expires <= $now")?
-        let active = tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running'")?
-        if active >= 3 || (active > 0 && (!pipeline || tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running' AND clip NOT LIKE 'gpu:%'")? > 0)) { return .None }
+        let active = tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running' AND device = $d")?
+        if active >= 3 || (active > 0 && (!pipeline || tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running' AND device = $d AND clip NOT LIKE 'gpu:%'")? > 0)) { return .None }
         let until = now + LEASE_TIME
-        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (($avatar AND $active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0)))")?
+        let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until, device = $d WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (($avatar AND $active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0)))")?
         let _ = tx.exec(sql"DELETE FROM blocks WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         let _ = tx.exec(sql"UPDATE inputs SET received = 0 WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         tx.query_opt<Job>(sql"SELECT id, clip, frame, lease FROM jobs WHERE lease = $lease")?
@@ -200,10 +204,11 @@ pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.E
 }
 
 /// True only when `next` has something to hand out, so a held request can't end early and spin.
-pub fn waiting(now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn waiting(secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool needs { sql.Db } fails { sql.Error } {
     let avatar = support is .WithAvatar
-    let active = sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now".scalar<i64>()?
-    if active >= 3 || (active > 0 && (!pipeline || sql"SELECT count(*) FROM jobs WHERE status = 'running' AND expires > $now AND clip NOT LIKE 'gpu:%'".scalar<i64>()? > 0)) { return false }
+    let d = digest(secret)
+    let active = sql"SELECT count(*) FROM jobs WHERE status = 'running' AND device = $d AND expires > $now".scalar<i64>()?
+    if active >= 3 || (active > 0 && (!pipeline || sql"SELECT count(*) FROM jobs WHERE status = 'running' AND device = $d AND expires > $now AND clip NOT LIKE 'gpu:%'".scalar<i64>()? > 0)) { return false }
     sql"SELECT count(*) FROM jobs WHERE (status = 'queued' OR (status = 'running' AND expires <= $now)) AND (($avatar AND $active = 0 AND clip NOT LIKE 'gpu:%') OR (clip LIKE 'gpu:%' AND instr($tools, ',' || clip || ',') > 0))".scalar<i64>()? > 0
 }
 
@@ -217,7 +222,7 @@ pub struct Listed { pub id: i64, pub clip: str, pub frame: Option<i64>, pub stat
 pub struct Overview { pub pc: Option<Computer>, pub jobs: Vec<Listed> }
 
 pub fn overview(now: i64) -> Overview needs { sql.Db } fails { sql.Error } {
-    let pc: Option<Computer> = match sql"SELECT id, state, last_seen, gpu FROM devices WHERE approved = 1".query_opt<Seen>()? {
+    let pc: Option<Computer> = match sql"SELECT id, state, last_seen, gpu FROM devices WHERE approved = 1 ORDER BY last_seen DESC LIMIT 1".query_opt<Seen>()? {
         .Some(d) => .Some(Computer { id: d.id.clone(), state: d.state.clone(), idle: now - (d.last_seen ?? 0), gpu: d.gpu.clone() }),
         .None => .None,
     }

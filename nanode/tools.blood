@@ -45,7 +45,9 @@ fn Tool.present(t: Tool, root: str) -> bool needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(t.path(root)) ?? return false
     t.matches(bytes)
 }
-fn manual(root: str, name: str) -> str { std.path.join(std.path.join(root, "custom"), "$name.exe") }
+/// What a program's file name ends with here.
+fn suffix() -> str { if std.os.target() is .Windows { ".exe" } else { "" } }
+fn manual(root: str, name: str) -> str { std.path.join(std.path.join(root, "custom"), "$name${suffix()}") }
 fn resolve(root: str, name: str) -> Option<str> needs { std.sys.Fs } {
     if !custom(name) { return .None }
     let path = manual(root, name)

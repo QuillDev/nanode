@@ -240,7 +240,7 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         try {
             // The 200 has already gone out, so an unpaired computer hears "no work" now and 403 when it asks again.
             if !queue.approved(h.secret)? { out.push_str("null"); return .Done }
-            if !queue.waiting(now(), h.tools, h.pipeline, h.support)? && now() < h.until { return .Wait }
+            if !queue.waiting(h.secret, now(), h.tools, h.pipeline, h.support)? && now() < h.until { return .Wait }
             out.push_str(std.json.encode(queue.next(h.secret, now(), h.tools, h.pipeline, h.support)?))
             .Done
         } catch { _ => .Abort }

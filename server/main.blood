@@ -60,7 +60,7 @@ fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, s
     if command == "revoke" && n == 1 { return queue.revoke()? }
     if command == "approve" && n == 2 {
         let id = std.text.ascii_upper_str(args[1]).clone()
-        if !queue.approve(id, now())? { fail Stop { why: "No active request for that ID, or a PC is already paired. Revoke it first" } }
+        if !queue.approve(id, now())? { fail Stop { why: "No active request for that ID" } }
         return say("paired $id")
     }
     if command == "add" && (n == 2 || (n == 4 && args[2] == "--frame")) {

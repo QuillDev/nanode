@@ -17,7 +17,6 @@ test "only the approved computer gets work, and revoking it returns the job" {
         assert !approved(one.secret)?
         assert next_code(one.secret, 1000)? == 403
         assert approve(one.id, 1001)?
-        assert !approve(two.id, 1001)?
         assert next_code(two.secret, 1002)? == 403
         let .Some(job) = next(one.secret, 1002)? else { assert false; return }
         assert next(one.secret, 1003)? is .None
@@ -75,10 +74,10 @@ test "a file job waits for its tool and only its current lease can return a comp
         let pc = hello("", 1000)?
         assert approve(pc.id, 1001)?
         let id = submit("upscale", "source")?
-        assert !waiting(1002)?
+        assert !waiting(pc.secret, 1002)?
         assert next(pc.secret, 1002, ",gpu:upscale2,")? is .None
         let tools = ",gpu:upscale,"
-        assert waiting(1002, tools)?
+        assert waiting(pc.secret, 1002, tools)?
         let old = next(pc.secret, 1002, tools)? ?? { assert false; return }
         assert old.id == id && old.clip == "gpu:upscale"
         assert transfer(pc.secret, old.lease, 1003, 1, false, [])? == [2, 3]
@@ -136,11 +135,11 @@ test "a pipeline can overlap three file jobs without handing out an avatar or a 
         let d = submit("cycles", "d")?
         let one = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
         assert one.id == a && next(pc.secret, 1001, tools)? is .None
-        assert waiting(1001, tools, true)?
+        assert waiting(pc.secret, 1001, tools, true)?
         let two = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
         let three = next(pc.secret, 1001, tools, true)? ?? { assert false; return }
         assert two.id == b && three.id == c
-        assert !waiting(1001, tools, true)? && next(pc.secret, 1001, tools, true)? is .None
+        assert !waiting(pc.secret, 1001, tools, true)? && next(pc.secret, 1001, tools, true)? is .None
         give_up(pc.secret, two.lease, 1002)?
         let four = next(pc.secret, 1003, tools, true)? ?? { assert false; return }
         assert four.id == d
@@ -181,12 +180,29 @@ test "a worker without avatar support skips clips without consuming attempts" {
         assert approve(pc.id, 1001)?
         let _ = add("hop", .None)?
         let tools = ",gpu:probe,"
-        assert !waiting(1002, tools, true, .FilesOnly)?
+        assert !waiting(pc.secret, 1002, tools, true, .FilesOnly)?
         assert next(pc.secret, 1002, tools, true, .FilesOnly)? is .None
-        assert waiting(1002, tools, true, .WithAvatar)?
+        assert waiting(pc.secret, 1002, tools, true, .WithAvatar)?
         let id = submit("probe", "scene")?
-        assert waiting(1002, tools, true, .FilesOnly)?
+        assert waiting(pc.secret, 1002, tools, true, .FilesOnly)?
         let job = next(pc.secret, 1002, tools, true, .FilesOnly)? ?? { assert false; return }
         assert job.id == id
+    }
+}
+
+test "two paired computers work at once and each only gets jobs for its own tools" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let pc = hello("", 1000)?
+        let mac = hello("", 1000)?
+        assert approve(pc.id, 1001)? && approve(mac.id, 1001)?
+        let a = submit("cycles", "a")?
+        let b = submit("metal", "b")?
+        let one = next(pc.secret, 1002, ",gpu:cycles,")? ?? { assert false; return }
+        assert one.id == a && waiting(mac.secret, 1002, ",gpu:metal,")?
+        let two = next(mac.secret, 1002, ",gpu:metal,")? ?? { assert false; return }
+        assert two.id == b
+        beat(pc.secret, .Busy, one.lease, 1003)?
+        beat(mac.secret, .Busy, two.lease, 1003)?
     }
 }
