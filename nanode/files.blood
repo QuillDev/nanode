@@ -5,12 +5,12 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     let tools = ","
     let root = std.path.join(folder, "tools")
     if std.sys.Fs.exists(std.path.join(root, "ffmpeg.exe")) ?? false { tools.push("gpu:av1-1080p,") }
-    if std.sys.Fs.exists(std.path.join(root, r"blender\blender.exe")) ?? false { tools.push("gpu:cycles,") }
+    if std.sys.Fs.exists(std.path.join(root, r"blender\blender.exe")) ?? false { tools.push("gpu:cycles,gpu:cycles-bake,") }
     let entries = std.sys.Fs.list(std.path.join(root, "custom")) ?? return tools
     for e in entries {
         if e.kind != .File || !e.name.ends_with(".exe") { continue }
         let name = e.name[0..e.name.len() - 4].clone()
-        if name == "cycles" || name == "av1-1080p" || name.len() == 0 || name.len() > 40 { continue }
+        if name == "cycles" || name == "cycles-bake" || name == "av1-1080p" || name.len() == 0 || name.len() > 40 { continue }
         let ok = true
         for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { ok = false } }
         if ok && tools.len() < 2000 { tools.push("gpu:$name,") }
@@ -22,15 +22,14 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
 fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
     let name = job.clip[4..].clone()
     let av1 = name == "av1-1080p"
-    let cycles = name == "cycles"
+    let cycles = name == "cycles" || name == "cycles-bake"
     let root = std.path.join(w.folder, "tools")
     let exe = if av1 { std.path.join(root, "ffmpeg.exe") } else if cycles { std.path.join(root, r"blender\blender.exe") } else { std.path.join(std.path.join(root, "custom"), "$name.exe") }
     let args = if av1 {
         "-nostdin -y -protocol_whitelist file -f matroska -i \"$input\" -map 0 -c copy -c:v:0 av1_nvenc -preset p6 -rc vbr -cq 24 -b:v 0 -filter:v:0 scale=-2:1080:flags=lanczos,format=p010le -f matroska \"$output\""
     } else if cycles {
-        // Keep file-supplied scripts and compositor file outputs off. Render the saved frame.
-        let render = "import bpy,sys; p=bpy.context.preferences.addons['cycles'].preferences; p.compute_device_type='OPTIX'; p.refresh_devices(); gpu=[d for d in p.devices if d.type=='OPTIX']; gpu or sys.exit(1); [setattr(d,'use',d in gpu) for d in p.devices]; s=bpy.context.scene; s.cycles.device='GPU'; s.render.use_compositing=False; s.render.use_sequencer=False; s.render.filepath=sys.argv[-1]; s.render.use_file_extension=False; s.render.image_settings.file_format='PNG'; bpy.ops.render.render(write_still=True)"
-        "--background --factory-startup --disable-autoexec \"$input\" -E CYCLES --python-exit-code 1 --python-expr \"$render\" -- \"$output\""
+        let action = if name == "cycles-bake" { BAKE } else { STILL }
+        "--background --factory-startup --disable-autoexec \"$input\" -E CYCLES --python-exit-code 1 --python-expr \"$OPTIX\n$action\" -- \"$output\""
     } else { "\"$input\" \"$output\"" }
     if exe.len() + args.len() > 30_000 { fail Trouble.Drawing }
     loop {
@@ -71,7 +70,7 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
 
 fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
-    let input = std.path.join(w.folder, if job.clip == "gpu:cycles" { "gpu-input.blend" } else { "gpu-input" })
+    let input = std.path.join(w.folder, if job.clip == "gpu:cycles" || job.clip == "gpu:cycles-bake" { "gpu-input.blend" } else { "gpu-input" })
     let output = std.path.join(w.folder, "gpu-output")
     defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(output) ?? () }
     w.download(board, job.lease, input)?

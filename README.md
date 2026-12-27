@@ -40,6 +40,8 @@ On the queue host, run `target/nanode gpu av1-1080p /path/episode.mkv` or `targe
 
 On the paired PC, put an NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\tools\ffmpeg.exe` and unpack portable Blender under `tools\blender` so it contains `blender.exe`. Restart nanode after changing tools. AV1 returns a 10-bit 1080p MKV, copying the other tracks. Cycles returns a PNG of the saved frame using OptiX without compositing or sequencing. Only submit trusted, packed scenes.
 
+`target/nanode gpu cycles-bake /path/packed.blend` bakes direct and indirect diffuse lighting with the scene's sample count. Supply meshes `near` and `far`, each with a `Light` UV layer and an image node in every material for its 2048 × 2048 float target (`light-near` or `light-far`). The result is a ZIP containing `near.exr` and `far.exr` in full 32-bit float precision.
+
 To offer another operation, install a trusted standalone `tools\custom\name.exe` on the PC. Use 1 to 40 lowercase letters, digits or hyphens. It receives just two local paths (input, output), must write one nonempty file and exit zero. It runs as the signed-in user, not in a sandbox. Never install a shell or interpreter as a tool. Unavailable operations wait in the queue.
 
 ## Test
