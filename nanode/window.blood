@@ -15,7 +15,13 @@ struct Screen { rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, c
 
 fn draw(s: Screen, mut p: pane.Pane) needs { stage.Native } {
     p.begin(PAGE)
-    if s.rows.len() > 0 { activity(s, mut p) } else if s.code == "" && s.drawn { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
+    if s.rows.len() > 0 {
+        activity(s, mut p)
+        p.button(PAUSE, if s.manual { "Resume" } else { "Pause" }, 22.0, 410.0, 350.0, 44.0, 14.0, if s.manual { 0xdb2777 } else { DARK }, if s.manual { 0xbe185d } else { 0x3f3f46 }, PAGE)
+        p.finish()
+        return
+    }
+    if s.code == "" && s.drawn { p.picture(RENDER, 0.0, 0.0, WIDTH, WIDTH) } else {
         let y = if s.code == "" { 97.0 } else { 58.0 }
         p.picture(FACE, 133.0, y, 128.0, 128.0)
         p.words(s.title, 10.0, y + 144.0, WIDTH - 20.0, 40.0, 22.0, .Strong, DARK, true)
@@ -86,11 +92,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.code = b.code.clone()
             s.busy = b.busy || b.jobs.len() > 0
             s.rows = b.rows()
-            if s.rows.len() > 0 {
-                s.drawn = false
-                s.title = if s.rows.len() == 1 { "1 job" } else { "${s.rows.len()} jobs" }
-                s.line = ""
-            }
+            if s.rows.len() > 0 { s.drawn = false }
             s.ready = b.paired
             s.manual = b.manual
             s.full = b.full && b.busy

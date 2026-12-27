@@ -46,17 +46,15 @@ fn activity(s: Screen, mut p: pane.Pane) needs { stage.Native } {
         }
         return
     }
-    p.picture(FACE, 22.0, 18.0, 40.0, 40.0)
-    p.words("Activity", 76.0, 18.0, 290.0, 40.0, 22.0, .Strong, DARK, false)
     for i in 0..s.rows.len() {
         let row = s.rows[i]
-        let y = 74.0 + 104.0 * i.to_f64()
-        p.round(22.0, y, 350.0, 1.0, 0.0, 0xcbd0d9, PAGE)
-        p.words(row.title, 22.0, y + 10.0, 263.0, 28.0, 17.0, .Strong, DARK, false)
-        p.button(DETAILS + i, "Details", 294.0, y + 10.0, 78.0, 30.0, 13.0, 0x3f3f46, DARK, PAGE)
-        p.round(22.0, y + 50.0, 8.0, 8.0, 4.0, row.color, PAGE)
-        p.words(row.state, 39.0, y + 42.0, 333.0, 24.0, 14.0, .Plain, DARK, false)
-        if row.extra != "" { p.words(row.extra, 39.0, y + 66.0, 333.0, 24.0, 14.0, .Plain, DARK, false) }
+        let y = 4.0 + 126.0 * i.to_f64()
+        if i > 0 { p.round(22.0, y, 350.0, 1.0, 0.0, 0xcbd0d9, PAGE) }
+        p.words(row.title, 22.0, y + 20.0, 263.0, 28.0, 17.0, .Strong, DARK, false)
+        p.button(DETAILS + i, "Details", 294.0, y + 20.0, 78.0, 30.0, 13.0, 0x3f3f46, DARK, PAGE)
+        p.round(22.0, y + 60.0, 8.0, 8.0, 4.0, row.color, PAGE)
+        p.words(row.state, 39.0, y + 52.0, 333.0, 24.0, 14.0, .Plain, DARK, false)
+        if row.extra != "" { p.words(row.extra, 39.0, y + 76.0, 333.0, 24.0, 14.0, .Plain, DARK, false) }
     }
 }
 
