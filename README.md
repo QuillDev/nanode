@@ -36,7 +36,7 @@ One PC is paired at a time, by the ID its window shows. Only approve an ID you r
 
 ## File jobs
 
-On the queue host, run `target/nanode gpu av1-1080p /path/episode.mkv` or `target/nanode gpu cycles /path/packed.blend`. Leave the source unchanged until `status` says done. `get ID` prints the returned file's path. Each direction is limited to 64 GiB, transferred in 4 MiB blocks. Pausing during computation stops the tool and restarts it from the local input when idle.
+On the queue host, run `target/nanode gpu av1-1080p /path/episode.mkv` or `target/nanode gpu cycles /path/packed.blend`. Leave the source unchanged until `status` says done. `get ID` prints the returned file's path. Each direction is limited to 64 GiB, transferred in 4 MiB blocks over eight reusable HTTPS connections. Update the queue before the worker. Interrupted downloads resume on the next attempt for the same unchanged source. Upload retries are safe within a lease. Pausing during computation stops the tool and restarts it from the local input when idle.
 
 On the paired PC, put an NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\tools\ffmpeg.exe` and unpack portable Blender under `tools\blender` so it contains `blender.exe`. Restart nanode after changing tools. AV1 returns a 10-bit 1080p MKV, copying the other tracks. Cycles returns a PNG of the saved frame using OptiX without compositing or sequencing. Only submit trusted, packed scenes.
 

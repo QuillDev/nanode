@@ -93,3 +93,32 @@ test "a file job waits for its tool and only its current lease can return a comp
         assert completed(id)? && std.sys.Fs.read(output(id))? == [4, 5, 6]
     }
 }
+
+test "parallel upload accepts an early tail but not gaps, conflicting retries or a changed source" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        prepare()?
+        std.sys.Fs.create_dir("worker-state")?
+        std.sys.Fs.write("source", [1])?
+        let pc = hello("", 1000)?
+        assert approve(pc.id, 1001)?
+        let id = submit("probe", "source")?
+        let job = next(pc.secret, 1002, ",gpu:probe,")? ?? { assert false; return }
+        let key = job.lease.clone()
+        let meta = std.json.decode_bytes<Source>(transfer(pc.secret, key, 1003, 0, false, [], 0, "probe")?.view_of())?
+        assert meta.size == 1 && transfer(pc.secret, key, 1003, 0, false, [], 0, meta.tag)? == [1]
+        std.sys.Fs.write("source", [1, 2])?
+        let changed: Option<Vec<u8>> = try transfer(pc.secret, key, 1004, 0, false, [], 0, meta.tag)
+        assert changed is .None
+        let size = BLOCK + 1
+        let _ = transfer(pc.secret, key, 1005, BLOCK, true, [9], size)?
+        let _ = transfer(pc.secret, key, 1005, BLOCK, true, [9], size)?
+        let conflict: Option<Vec<u8>> = try transfer(pc.secret, key, 1005, BLOCK, true, [8], size)
+        let gap: Option<Vec<u8>> = try transfer(pc.secret, key, 1005, size, true, [], size)
+        assert conflict is .None && gap is .None && !completed(id)?
+        let first: Vec<u8> = Vec.filled(BLOCK, 7)
+        let _ = transfer(pc.secret, key, 1006, 0, true, first.view_of(), size)?
+        let _ = transfer(pc.secret, key, 1007, size, true, [], size)?
+        first.push(9)
+        assert completed(id)? && std.sys.Fs.read(output(id))? == first
+    }
+}

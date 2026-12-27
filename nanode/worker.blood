@@ -122,7 +122,7 @@ fn Worker.render(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, m
     video.finish() ?? fail Trouble.Drawing
 }
 
-fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut artists: Vec<Artist>, job: Job) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut artists: Vec<Artist>, job: Job) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
     w.renewed = seconds()
     w.beat = seconds() + BEAT
     board.with_mutex { mut b => b.busy = true; b.title = "Rendering ${job.clip}"; b.line = "" }
@@ -130,7 +130,10 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
     let made = try {
         if job.clip.starts_with("gpu:") {
             board.with_mutex { mut b => b.title = job.clip.clone() }
-            try { w.file_job(board, job)? } catch { std.sys.IoError { .. } => fail Trouble.Drawing, _ => ? }
+            let near = w.origin.starts_with("http://127.0.0.1:")
+            try {
+                provide { http.Client.Reactor(transfer_pool(near)) } { w.file_job(board, job)? }
+            } catch { std.sys.IoError { .. } => fail Trouble.Drawing, _ => ? }
             return
         }
         if artists.len() == 0 { artists.push(w.load()?) }
@@ -155,7 +158,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, mut
 }
 
 /// Runs until the window asks it to quit.
-pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, stage.Native } {
     let w = Worker { tools: installed(folder), origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), model: [], beat: 0, renewed: 0 }
     // Empty until the model has loaded.
     let artists: Vec<Artist> = []

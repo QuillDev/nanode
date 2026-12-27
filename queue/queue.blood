@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
 CREATE TABLE IF NOT EXISTS inputs (job INTEGER PRIMARY KEY, path TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS blocks (job INTEGER, pos INTEGER, total INTEGER NOT NULL, PRIMARY KEY(job, pos));
 CREATE TABLE IF NOT EXISTS cues (id INTEGER PRIMARY KEY, clip TEXT NOT NULL, created INTEGER NOT NULL);
 """
 
@@ -140,6 +141,7 @@ pub fn next(secret: str, now: i64, tools: str = "") -> Option<Job> needs { sql.D
         if tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE status = 'running'")? > 0 { return .None }
         let until = now + LEASE_TIME
         let _ = tx.exec(sql"UPDATE jobs SET status = 'running', attempts = attempts + 1, lease = $lease, expires = $until WHERE id = (SELECT min(id) FROM jobs WHERE status = 'queued' AND (clip NOT LIKE 'gpu:%' OR instr($tools, ',' || clip || ',') > 0))")?
+        let _ = tx.exec(sql"DELETE FROM blocks WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         let _ = tx.exec(sql"UPDATE inputs SET received = 0 WHERE job = (SELECT id FROM jobs WHERE lease = $lease)")?
         tx.query_opt<Job>(sql"SELECT id, clip, frame, lease FROM jobs WHERE lease = $lease")?
     }?

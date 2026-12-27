@@ -72,59 +72,12 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
     let input = std.path.join(w.folder, if job.clip == "gpu:cycles" || job.clip == "gpu:cycles-bake" { "gpu-input.blend" } else { "gpu-input" })
     let output = std.path.join(w.folder, "gpu-output")
-    defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(output) ?? () }
-    w.download(board, job.lease, input)?
+    let marker = std.path.join(w.folder, "gpu-source")
+    defer std.sys.Fs.remove(output) ?? ()
+    let details = w.source(job.lease)?
+    w.download(board, job.lease, input, marker, details)?
+    defer { std.sys.Fs.remove(input) ?? (); std.sys.Fs.remove(marker) ?? () }
     board.with_mutex { mut b => b.line = "Running" }
     w.run_tool(board, job, input, output)?
-    board.with_mutex { mut b => b.transferring = true }
-    defer board.with_mutex { mut b => b.transferring = false }
-    let fd = std.sys.Fs.open(output, .Read)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let size = std.sys.Fs.size(fd)?
-    if size == 0 || size > 68_719_476_736 { fail Trouble.Drawing }
-    let at: u64 = 0
-    loop {
-        w.ready(board, job.lease)?
-        board.with_mutex { mut b => b.line = "Uploading · ${at / 1_048_576} MiB" }
-        let left = size - at
-        let block = std.sys.Fs.read_exact_at(fd, at, if left > BLOCK { BLOCK } else { left })?
-        let n = block.len()
-        let _ = w.ask(.Post, "output", job.lease, move block, "", at)?
-        if n == 0 { return }
-        at += n
-    }
-}
-
-const BLOCK: u64 = 4_194_304
-const LANES: u64 = 8
-
-/// The queue returns a short or empty block at EOF. Requests beyond that offset can be ignored.
-fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, input: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
-    board.with_mutex { mut b => b.transferring = true; b.line = "Downloading" }
-    defer board.with_mutex { mut b => b.transferring = false }
-    let fd = std.sys.Fs.open(input, .Truncate)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let at: u64 = 0
-    let retries: u64 = 0
-    loop {
-        w.ready(board, lease)?
-        let batch: Vec<http.ClientRequest> = []
-        for i in 0..LANES { batch.push(w.request(.Post, "input", lease, "", at + i * BLOCK)?) }
-        let replies = http.Client.execute_all(batch.view_of(), LANES)
-        for reply in replies {
-            // Restart at the first missing byte, not at the beginning of the episode.
-            let .Ok { value } = reply else {
-                if retries >= 3 { fail Trouble.Offline }
-                retries += 1
-                nap(250 * retries)
-                break
-            }
-            retries = 0
-            if value.status != 200 { fail Trouble.Refused { code: value.status } }
-            std.sys.Fs.write_all(fd, value.body.view_of())?
-            at += value.body.len()
-            if value.body.len() < BLOCK { return }
-        }
-        board.with_mutex { mut b => b.line = "Downloading · ${at / 1_048_576} MiB" }
-    }
+    w.upload(board, job.lease, output)?
 }

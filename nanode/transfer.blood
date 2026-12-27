@@ -1,0 +1,103 @@
+/// Keep a bounded set of HTTPS connections warm across both directions.
+namespace nanode
+
+const BLOCK: u64 = 4_194_304
+const LANES: u64 = 8
+
+fn transfer_pool(local: bool) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: local, allow_private_ips: local, max_idle_per_host: LANES, max_idle_total: LANES, idle_pool_timeout_ms: 120_000, read_chunk_bytes: 262_144 }
+}
+
+@derive(std.Json)
+struct Source { size: u64, tag: str }
+
+fn Worker.source(w: Worker, lease: str) -> Source needs { http.Client } fails { Trouble } {
+    let r = w.request(.Post, "input", lease, "", 0)?
+    let response = try { http.Client.execute(r.with_header("X-Source", "probe")?)? } catch { _ => fail Trouble.Offline }
+    if response.status != 200 { fail Trouble.Refused { code: response.status } }
+    let source = std.json.decode_bytes<Source>(response.body.view_of()) ?? fail Trouble.Offline
+    if source.size == 0 || source.size > 68_719_476_736 || source.tag.len() != 64 { fail Trouble.Drawing }
+    source
+}
+
+fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, input: str, marker: str, source: Source) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+    // Only reuse complete blocks of the same job and source revision.
+    let saved = std.sys.Fs.read_text(marker) ?? ""
+    let key = "$input:${source.tag}"
+    let at: u64 = 0
+    if saved == key && std.sys.Fs.exists(input)? {
+        let len = std.sys.Fs.stat(input)?.len
+        if len <= source.size { at = len / BLOCK * BLOCK }
+    }
+    if at == 0 {
+        std.sys.Fs.write(input, [])?
+        std.sys.Fs.write_atomic(marker, std.bytes.of_str(key))?
+    }
+    let fd = std.sys.Fs.open(input, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, at)?
+    if at == source.size { return }
+    w.pipe(board, lease, fd, source, at)?
+}
+
+fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, output: str) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+    let fd = std.sys.Fs.open(output, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size == 0 || size > 68_719_476_736 { fail Trouble.Drawing }
+    w.pipe(board, lease, fd, Source { size: size, tag: "" }, 0)?
+}
+
+fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, fd: std.os.Fd, source: Source, start: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+    let upload = source.tag == ""
+    let path = if upload { "output" } else { "input" }
+    let label = if upload { "Uploading" } else { "Downloading" }
+    board.with_mutex { mut b => b.transferring = true; b.line = label.clone() }
+    defer board.with_mutex { mut b => b.transferring = false }
+    let at = start
+    let retries: u64 = 0
+    loop {
+        w.ready(board, lease)?
+        let before = at
+        let began = std.sys.Clock.now()
+        let batch: Vec<http.ClientRequest> = []
+        for i in 0..LANES {
+            let pos = at + i * BLOCK
+            if pos >= source.size && !(upload && at == source.size && i == 0) { break }
+            let r = w.request(.Post, path, lease, "", pos)?
+            if upload {
+                r = r.with_header("X-File-Size", "${source.size}") ?? fail Trouble.Offline
+                let left = source.size - pos
+                if left > 0 { r = r.with_bytes_body(std.sys.Fs.read_exact_at(fd, pos, if left < BLOCK { left } else { BLOCK })?) }
+            } else {
+                r = r.with_header("X-Source", source.tag) ?? fail Trouble.Offline
+            }
+            batch.push(move r)
+        }
+        let replies = http.Client.execute_all(batch.view_of(), LANES)
+        for reply in replies {
+            let .Ok { value } = reply else { break }
+            if value.status >= 500 { break }
+            if value.status != 200 { fail Trouble.Refused { code: value.status } }
+            if at == source.size { return }
+            let left = source.size - at
+            let n = if left < BLOCK { left } else { BLOCK }
+            if !upload {
+                if value.body.len() != n { fail Trouble.Offline }
+                let _ = std.sys.Fs.write_at(fd, at, value.body.view_of())?
+            }
+            at += n
+        }
+        if at == before {
+            if retries >= 5 { fail Trouble.Offline }
+            retries += 1
+            nap(250 * retries)
+            continue
+        }
+        retries = 0
+        let ms = (std.sys.Clock.now() - began) / 1_000_000 + 1
+        let rate = (at - before) / ms / 1000
+        board.with_mutex { mut b => b.line = "$label ${at * 100 / source.size}% · $rate MB/s" }
+        if !upload && at == source.size { return }
+    }
+}

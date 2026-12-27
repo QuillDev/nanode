@@ -18,7 +18,7 @@ pub fn main() needs { std.sys.Host } {
         let paused = (std.sys.Fs.read_text(std.path.join(folder, "paused")) ?? "") == "yes"
         let board = std.sync.Shared.new_mutex(Board { manual: paused })
         defer std.sync.Shared.release_mutex(move board)
-        provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near, max_idle_per_host: LANES, read_chunk_bytes: 262_144 }) } {
+        provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near }) } {
             scope {
                 let worker = fork { work(origin, folder, board) }
                 let tray = fork { run_tray(board) }
