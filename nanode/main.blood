@@ -5,14 +5,12 @@ const ORIGIN: str = "https://render.example.org"
 
 /// `nanode [ORIGIN FOLDER]`
 pub fn main() needs { std.sys.Host } {
-    provide { std.Unsafe } { provide { stage.Native, nako.platform.Screen, nako.platform.WinTray, nako.platform.Win, http.DnsLookup, std.tasks.PoolTasks, pane.Callback } {
-        pane.sharp()
+    provide { std.Unsafe } { provide { stage.Native, nako.platform.Screen, nako.platform.WinTray, nako.platform.Win, http.DnsLookup, std.tasks.PoolTasks, ui.WindowHost, nako.desktop.Dialogs } {
         let args = std.os.args()
         let origin = if args.len() == 2 { args[0].clone() } else { ORIGIN }
         let home = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? "."
         let folder = if args.len() == 2 { args[1].clone() } else { std.path.join(home, "nanode") }
         std.sys.Fs.make_dir_all(folder) ?? ()
-        let z = stage.Zone.new(1024) ?? return
         if std.os.target() is .Windows && nako.platform.activate_tray(CLASS) { return }
         let near = origin.starts_with("http://127.0.0.1:")
         let paused = (std.sys.Fs.read_text(std.path.join(folder, "paused")) ?? "") == "yes"
@@ -25,10 +23,7 @@ pub fn main() needs { std.sys.Host } {
                 let third = fork { work(origin, folder, board, false) }
                 let tray = fork { run_tray(folder, board) }
                 if !show(folder, board) {
-                    z.clear()
-                    let why = z.text("nanode couldn't open its window. Open it again, and restart Windows if that doesn't help.")
-                    let _ = z.align(8)
-                    if std.os.target() is .Windows { let _ = pane.win(c"user32.dll", c"MessageBoxW", 0, why, z.text("nanode"), 0x10) }
+                    nako.desktop.alert("nanode", "nanode couldn't open its window. Open it again, and restart Windows if that doesn't help.")
                 }
                 board.with_mutex { mut b => b.quit = true }
                 tray.join_ok()

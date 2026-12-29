@@ -4,6 +4,11 @@ Package {
     version: "0.1.0"
     entry: "nanode.main"
     deps: [
+        Dep { name: "host", allow_ffi: true }
+        Dep { name: "nako.desktop", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "nako.ui", allow_ffi: true }
         Dep { name: "nako.platform", allow_ffi: true }
         Dep { name: "stage", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
