@@ -15,6 +15,7 @@ Blood's TLS and cryptography are unaudited.
 No model ships here. The app downloads the model for each avatar job. You need Blood, LLVM and the Windows SDK from `xwin`.
 
 ```sh
+git submodule update --init --recursive
 NANODE_ORIGIN=https://render.example.org ./build.sh
 ```
 
@@ -25,6 +26,7 @@ This makes `target/nanode.exe`, the optional `target/avatar.exe` and `target/Nak
 Build on the Mac itself, after putting your queue's address in `ORIGIN` in `nanode/main.blood`:
 
 ```sh
+git submodule update --init --recursive
 blood pkg fetch
 blood build nanode --release -o target/nanode
 ```
@@ -34,6 +36,7 @@ It has no window yet. The pairing ID and what it is doing go to standard error. 
 ## Run the queue
 
 ```sh
+git submodule update --init --recursive
 blood build server -o target/nanode
 export NANODE_ORIGIN=https://render.example.org
 target/nanode serve 8843
