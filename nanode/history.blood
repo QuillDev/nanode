@@ -24,17 +24,17 @@ fn record(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, text: str)
     let at = std.sys.Clock.wall()
     board.with_mutex { mut b => std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), b.log(at, text)) ?? () }
 }
-fn timeline(s: Screen, mut p: pane.Pane) needs { stage.Native } {
-    p.button(BACK, "Back", 22.0, 16.0, 72.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE)
-    p.words("History", 114.0, 16.0, 166.0, 32.0, 17.0, .Strong, DARK, true)
-    if s.events.len() == 0 { p.words("No events yet", 22.0, 180.0, 350.0, 30.0, 15.0, .Plain, DARK, true) }
+fn timeline(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
+    p.button(nako.ui.spot(left + 22.0, 16.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
+    p.write(nako.ui.spot(left + 114.0, 16.0, 166.0, 32.0), "History", nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
+    if s.events.len() == 0 { p.write(nako.ui.spot(left + 22.0, 180.0, 350.0, 30.0), "No events yet", nako.ui.Type { size: 15.0, ink: DARK, align: .Center }) }
     for i in 0..PER_PAGE {
         if i + s.offset >= s.events.len() { break }
         let e = s.events[s.events.len() - 1 - s.offset - i]
-        let y = 62.0 + 58.0 * i.to_f64()
-        p.words(e.text, 22.0, y, 350.0, 24.0, 15.0, .Strong, DARK, false)
-        p.words("${e.time} UTC", 22.0, y + 24.0, 350.0, 19.0, 12.0, .Plain, 0x62626d, false)
+        let y: f32 = 62.0 + 58.0 * i.to_f32()
+        p.write(nako.ui.spot(left + 22.0, y, 350.0, 24.0), e.text, nako.ui.Type { size: 15.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.write(nako.ui.spot(left + 22.0, y + 24.0, 350.0, 19.0), "${e.time} UTC", nako.ui.Type { size: 12.0, ink: 0x62626d })
     }
-    if s.offset > 0 { p.button(NEWER, "Newer", 22.0, 356.0, 86.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE) }
-    if s.offset + PER_PAGE < s.events.len() { p.button(OLDER, "Older", 286.0, 356.0, 86.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE) }
+    if s.offset > 0 { p.button(nako.ui.spot(left + 22.0, 356.0, 86.0, 32.0), nako.ui.Button { label: "Newer", size: 14.0, kind: .Quiet }, NEWER) }
+    if s.offset + PER_PAGE < s.events.len() { p.button(nako.ui.spot(left + 286.0, 356.0, 86.0, 32.0), nako.ui.Button { label: "Older", size: 14.0, kind: .Quiet }, OLDER) }
 }

@@ -32,29 +32,30 @@ fn Board.rows(b: Board) -> Vec<Row> {
     rows
 }
 
-fn activity(s: Screen, mut p: pane.Pane) needs { stage.Native } {
+fn activity(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
     if s.selected != 0 {
-        p.button(BACK, "Back", 22.0, 20.0, 72.0, 32.0, 14.0, DARK, 0x3f3f46, PAGE)
+        p.button(nako.ui.spot(left + 22.0, 20.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
         for row in s.rows {
             if row.id != s.selected { continue }
-            p.words("#${row.id}   ${row.tool}", 108.0, 20.0, 264.0, 32.0, 14.0, .Strong, DARK, false)
-            p.words(row.title, 22.0, 83.0, 350.0, 36.0, 22.0, .Strong, DARK, false)
-            p.words(row.state, 22.0, 132.0, 350.0, 28.0, 15.0, .Strong, row.color, false)
-            p.words(row.extra, 22.0, 162.0, 350.0, 26.0, 14.0, .Plain, DARK, false)
-            p.words(row.sizes, 22.0, 208.0, 350.0, 26.0, 14.0, .Plain, DARK, false)
-            p.words(row.name, 22.0, 246.0, 350.0, 128.0, 14.0, .Plain, 0x52525b, false, true)
+            p.write(nako.ui.spot(left + 108.0, 20.0, 264.0, 32.0), "#${row.id}   ${row.tool}", nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
+            p.write(nako.ui.spot(left + 22.0, 83.0, 350.0, 36.0), row.title, nako.ui.Type { size: 22.0, ink: DARK, face: nako.ui.SEMIBOLD })
+            p.write(nako.ui.spot(left + 22.0, 132.0, 350.0, 28.0), row.state, nako.ui.Type { size: 15.0, ink: row.color, face: nako.ui.SEMIBOLD })
+            p.write(nako.ui.spot(left + 22.0, 162.0, 350.0, 26.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK })
+            p.write(nako.ui.spot(left + 22.0, 208.0, 350.0, 26.0), row.sizes, nako.ui.Type { size: 14.0, ink: DARK })
+            p.open(nako.ui.spot(left + 22.0, 246.0, 350.0, 128.0))
+            let _ = p.paragraph(left + 22.0, 246.0, 350.0, row.name, nako.ui.Type { size: 14.0, ink: 0x52525b }, 18.0)
         }
         return
     }
     for i in 0..s.rows.len() {
         let row = s.rows[i]
-        let y = 4.0 + 126.0 * i.to_f64()
-        if i > 0 { p.round(22.0, y, 350.0, 1.0, 0.0, 0xcbd0d9, PAGE) }
-        p.words(row.title, 22.0, y + 20.0, 263.0, 28.0, 17.0, .Strong, DARK, false)
-        p.button(DETAILS + i, "Details", 294.0, y + 20.0, 78.0, 30.0, 13.0, 0x3f3f46, DARK, PAGE)
-        p.round(22.0, y + 60.0, 8.0, 8.0, 4.0, row.color, PAGE)
-        p.words(row.state, 39.0, y + 52.0, 333.0, 24.0, 14.0, .Plain, DARK, false)
-        if row.extra != "" { p.words(row.extra, 39.0, y + 76.0, 333.0, 24.0, 14.0, .Plain, DARK, false) }
+        let y: f32 = 4.0 + 126.0 * i.to_f32()
+        if i > 0 { p.block(nako.ui.spot(left + 22.0, y, 350.0, 1.0), 0xcbd0d9, 0.0) }
+        p.write(nako.ui.spot(left + 22.0, y + 20.0, 263.0, 28.0), row.title, nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.button(nako.ui.spot(left + 294.0, y + 20.0, 78.0, 30.0), nako.ui.Button { label: "Details", size: 13.0, kind: .Quiet }, DETAILS + i)
+        p.block(nako.ui.spot(left + 22.0, y + 60.0, 8.0, 8.0), row.color, 4.0)
+        p.write(nako.ui.spot(left + 39.0, y + 52.0, 333.0, 24.0), row.state, nako.ui.Type { size: 14.0, ink: DARK })
+        if row.extra != "" { p.write(nako.ui.spot(left + 39.0, y + 76.0, 333.0, 24.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK }) }
     }
 }
 
