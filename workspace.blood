@@ -6,5 +6,5 @@ Workspace {
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.22"
+    toolchain: "0.0.24"
 }
