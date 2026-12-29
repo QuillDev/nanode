@@ -21,7 +21,7 @@ fn Worker.source(mut w: Worker, lease: str) -> Source needs { http.Client } fail
     source
 }
 
-fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, input: str, marker: str, source: Source) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, input: str, marker: str, source: Source) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble, std.sys.IoError } {
     // Only reuse complete blocks of the same job and source revision.
     let saved = std.sys.Fs.read_text(marker) ?? ""
     let key = "$input:${source.tag}"
@@ -41,7 +41,7 @@ fn Worker.download(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     w.pipe(board, lease, fd, source, at)?
 }
 
-fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, output: str, sent: Vec<[u8; 32]>) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, output: str, sent: Vec<[u8; 32]>) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble, std.sys.IoError } {
     let fd = std.sys.Fs.open(output, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
@@ -49,7 +49,7 @@ fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, l
     let source = Source { size: size, tag: "" }
     let at: u64 = 0
     for hash in sent {
-        w.ready(board, lease, 0, 0, 0, true)?
+        w.ready(board, lease, true)?
         if at + BLOCK > size { fail Trouble.Drawing }
         if std.hash.blake3(std.sys.Fs.read_exact_at(fd, at, BLOCK)?.view_of()) != hash {
             w.pipe(board, lease, fd, source, at, true)?
@@ -59,7 +59,7 @@ fn Worker.upload(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, l
     w.pipe(board, lease, fd, source, at)?
 }
 
-fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, fd: std.os.Fd, source: Source, start: u64, patch: bool = false) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, fd: std.os.Fd, source: Source, start: u64, patch: bool = false) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble, std.sys.IoError } {
     let upload = source.tag == ""
     let path = if upload { "output" } else { "input" }
     let label = if upload { "Uploading" } else { "Downloading" }
@@ -68,7 +68,7 @@ fn Worker.pipe(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lea
     let at = start
     let retries: u64 = 0
     loop {
-        w.ready(board, lease, 0, 0, 0, true)?
+        w.ready(board, lease, true)?
         let before = at
         let began = std.sys.Clock.now()
         let batch: Vec<http.ClientRequest> = []

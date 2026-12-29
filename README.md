@@ -5,8 +5,8 @@ Runs approved GPU tools on paired Windows PCs and Macs for a queue you run. Stil
 - `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
 - `nanode` is the app: pairing, transfers, scheduling, tool updates and the last 200 events in History.
 - `queue` and `server` are the queue, its website and its commands.
-- `native` hosts the worker window with `nako-ui` controls and the transparent desktop window. `platform` handles the tray and full screen detection.
-- `pane` protects the saved pairing key and runs worker processes.
+- `native` hosts the worker window with `nako-ui` controls and the transparent desktop window. `platform` handles the tray, full screen detection and child processes.
+- `pairing` saves the shared login using Windows user protection on PCs.
 - `live` is her on the desktop with nothing behind her. She follows the mouse, answers clicks, can be picked up, and makes the moves `cue` asks for.
 
 Blood's TLS and cryptography are unaudited.

@@ -18,10 +18,10 @@ fn Board.claim(mut b: Board, id: i64, phase: Phase) -> bool {
     free
 }
 
-fn Worker.enter(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, phase: Phase) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.enter(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, phase: Phase) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
     loop {
         let claimed = board.with_mutex { mut b => b.claim(job.id, phase) }
-        w.ready(board, job.lease, 0, 0, 0, phase != .Compute)?
+        w.ready(board, job.lease, phase != .Compute)?
         if claimed { return }
         nap(150)
     }

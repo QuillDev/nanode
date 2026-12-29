@@ -5,7 +5,7 @@ const SIZE: f64 = 560.0
 
 /// `live MODEL [ORIGIN FOLDER]`, or `live nako [X Y]` when the Nako app runs her. See `app.blood`.
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    provide { std.Unsafe } { provide { stage.Native, win32.Win, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { stage.Native, win32.Win, nako.platform.Win, http.DnsLookup, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "nako" { return follow(args)? }
         if args.len() != 1 && args.len() != 3 { fail .Frame }

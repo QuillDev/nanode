@@ -1,7 +1,7 @@
 /// The avatar's renderer, a window that shows it live, and the render queue.
 Workspace {
     members: [
-        "stage", "pane", "live", "queue", "server", "nanode", "platform",
+        "stage", "pairing", "live", "queue", "server", "nanode", "platform",
         "native/window/input", "native/window/win32",
         "native/desktop", "native/window/host", "native/ui/kit/*", "native/ui/ui",
         "native/renderer/gfx", "native/renderer/paint", "native/renderer/recovery", "native/renderer/vulkan",
