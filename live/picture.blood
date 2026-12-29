@@ -1,0 +1,75 @@
+/// Layout of the live picture and optional grip, in premultiplied RGBA.
+namespace live
+
+const BAR: f64 = 32.0
+const BAR_WIDE: f64 = 200.0
+/// Where her face is, as a share of the picture from its top.
+const FACE_DOWN: f64 = 0.23
+
+@derive(Copy)
+struct Picture { side: u64, top: u64, scale: f64 }
+
+fn Picture.new(bar: bool) -> Picture needs { win32.Win } {
+    let scale = win32.desktop_scale()
+    Picture { scale, side: (SIZE * scale + 0.5).to_u64(), top: if bar { (BAR * scale + 0.5).to_u64() } else { 0 } }
+}
+
+fn Picture.open(f: Picture, class: str, at: Option<(i64, i64)> = .None) -> win32.Floating needs { win32.Win } fails { stage.Error } {
+    let pos = at.map { move p => (std.f64.round(p.0.to_f64() * f.scale).to_i32(), std.f64.round(p.1.to_f64() * f.scale).to_i32()) }
+    win32.Floating.open(class, "Nako", f.side.to_u32(), (f.side + f.top).to_u32(), f.top > 0, pos) ?? fail .Card
+}
+
+fn Picture.hit(f: Picture, x: f64, y: f64) -> win32.Hit {
+    let along = x / f.scale - f.left()
+    if y < 0.0 || y >= f.top.to_f64() || along < 0.0 || along >= BAR_WIDE { return .Body }
+    if along >= BAR_WIDE - BAR { .Close } else { .Grip }
+}
+
+fn Picture.senses(f: Picture, t: win32.Tracking) -> stage.Senses {
+    let side = f.side.to_f64()
+    stage.Senses {
+        x: (t.x - side / 2.0) / f.scale, y: (t.y - f.top.to_f64() - side * FACE_DOWN) / f.scale,
+        along: t.left.to_f64() / f.scale, held: t.dragging, clicked: t.clicked,
+    }
+}
+
+fn mix(a: u32, b: u32, t: f64) -> u8 { (a.to_f64() * t + b.to_f64() * (1.0 - t) + 0.5).to_u8() }
+
+/// Where the bar starts, in points.
+fn Picture.left(f: Picture) -> f64 { (f.side.to_f64() / f.scale - BAR_WIDE) / 2.0 }
+
+fn Picture.draw_bar(f: Picture, mut out: [u8]) {
+    let left = f.left()
+    for j in 0..f.top {
+        for i in 0..f.side {
+            let x = (i.to_f64() + 0.5) / f.scale - left
+            let y = (j.to_f64() + 0.5) / f.scale
+            let bar = inside(x, y, BAR / 2.0, BAR_WIDE - BAR / 2.0, BAR / 2.0, f.scale)
+            if bar == 0.0 { continue }
+            // Two strokes for the X, and a short line to show the bar can be dragged.
+            let u = x - (BAR_WIDE - BAR / 2.0)
+            let v = y - BAR / 2.0
+            let cross = std.f64.max(stroke(u + v, u - v, f.scale), stroke(u - v, u + v, f.scale))
+            let grip = inside(x, y, BAR_WIDE / 2.0 - 18.0, BAR_WIDE / 2.0 + 18.0, 2.0, f.scale)
+            let light = std.f64.max(cross, grip * 0.6)
+            let at = (j * f.side + i) * 4
+            out[at] = mix(250, 24, light)
+            out[at + 1] = mix(250, 24, light)
+            out[at + 2] = mix(250, 27, light)
+            out[at + 3] = 255
+            for k in 0..4u64 { out[at + k] = (out[at + k].to_f64() * bar + 0.5).to_u8() }
+        }
+    }
+}
+/// How much a line from `a` to `b`, `r` to each side and round at the ends, covers a point.
+fn inside(x: f64, y: f64, a: f64, b: f64, r: f64, scale: f64) -> f64 {
+    let dx = x - std.f64.min(std.f64.max(x, a), b)
+    let dy = y - BAR / 2.0
+    std.f64.min(1.0, std.f64.max(0.0, (r - std.f64.sqrt(dx * dx + dy * dy)) * scale + 0.5))
+}
+/// One stroke of the X, given how far the point is along it and across it, both times the square root of 2.
+fn stroke(along: f64, across: f64, scale: f64) -> f64 {
+    let dx = std.f64.max(0.0, std.f64.abs(along) / 1.414_213_562 - 6.0)
+    let dy = across / 1.414_213_562
+    std.f64.min(1.0, std.f64.max(0.0, (0.9 - std.f64.sqrt(dx * dx + dy * dy)) * scale + 0.5))
+}

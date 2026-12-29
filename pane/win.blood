@@ -8,14 +8,3 @@ pub fn win(library: std.ffi.CStr, name: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c:
 }
 /// The same for a function that answers yes or no, whose upper half may be anything.
 pub fn yes(n: u64) -> bool { n % 4_294_967_296 != 0 }
-
-pub fn program() -> u64 needs { stage.Native } { win(c"kernel32.dll", c"GetModuleHandleW") }
-
-/// The program's own icon at the size Windows uses for `metric`.
-pub fn icon(metric: u64) -> u64 needs { stage.Native } {
-    let side = win(c"user32.dll", c"GetSystemMetrics", metric) % 65_536
-    win(c"user32.dll", c"LoadImageW", program(), 1, 1, side, side, 0x8000)
-}
-
-/// Keeps Windows from stretching our windows on sharp screens. Call it before opening any.
-pub fn sharp() needs { stage.Native } { let _ = win(c"user32.dll", c"SetProcessDpiAwarenessContext", 0xffff_ffff_ffff_fffc) }

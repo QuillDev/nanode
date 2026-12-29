@@ -5,7 +5,7 @@ const SIZE: f64 = 560.0
 
 /// `live MODEL [ORIGIN FOLDER]`, or `live nako [X Y]` when the Nako app runs her. See `app.blood`.
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    provide { std.Unsafe } { provide { stage.Native, pane.Callback, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { stage.Native, win32.Win, http.DnsLookup, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "nako" { return follow(args)? }
         if args.len() != 1 && args.len() != 3 { fail .Frame }
@@ -28,24 +28,30 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, imag
 
 fn seconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1e9 }
 
-fn run(model: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    pane.sharp()
-    let f = pane.Float.open("nanodeLive", "Nako", SIZE) ?? fail .Card
+fn run(model: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, win32.Win } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    if !(std.os.target() is .Windows) { fail .Card }
+    let f = Picture.new(true)
+    let window = f.open("nanodeLive")?
+    defer win32.Floating.close(move window)
     let card = stage.Card.open(f.side.to_u32())?
     let bytes = std.sys.Fs.read(model)?
     let avatar = stage.Avatar.new(mut card, bytes.view_of())?
     let me = avatar.wake(seconds(), std.sys.Clock.now())
     me.ask(.Wave)
 
-    let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
+    let start = f.side * f.top * 4
+    let end = start + f.side * f.side * 4
+    let pixels: Vec<u8> = Vec.filled(end, 0)
+    f.draw_bar(mut pixels.slice_mut(0, start))
     let from = seconds()
     let frames: u64 = 0
-    while f.listen() is .Some(senses) {
+    while window.track(4.0 * f.scale, { x, y => f.hit(x, y) }) is .Some(t) {
+        let senses = f.senses(t)
         let cue = board.with_mutex { mut b => let c = b.clip; b.clip = .None; c }
         if cue is .Some(clip) { me.ask(clip) }
         avatar.live(mut card, mut me, seconds(), senses)?
-        card.read(mut pixels)?
-        f.show(pixels)
+        card.read(mut pixels.slice_mut(start, end))?
+        let _ = window.present(pixels)
         frames += 1
     }
     std.sys.Stdio.write_out("${card.name}\n$frames frames in ${((seconds() - from) * 1000.0).to_u64()} ms\n")?

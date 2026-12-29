@@ -4,6 +4,7 @@ Package {
     version: "0.1.0"
     entry: "live.main"
     deps: [
+        Dep { name: "win32", allow_ffi: true }
         Dep { name: "stage", allow_ffi: true }
         Dep { name: "pane", allow_ffi: true }
         Dep { name: "image", source: .Blood }

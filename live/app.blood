@@ -51,7 +51,7 @@ fn obey(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Stdio } {
     board.with_mutex { mut b => b.quit = true }
 }
 
-fn follow(args: Vec<str>) needs { std.sys.Host, std.tasks.Tasks, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+fn follow(args: Vec<str>) needs { std.sys.Host, std.tasks.Tasks, stage.Native, win32.Win } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
     let at: Option<(i64, i64)> = if args.len() == 3 { .Some((std.num.parse_i64(args[1]) ?? fail .Frame, std.num.parse_i64(args[2]) ?? fail .Frame)) } else { .None }
     let board = std.sync.Shared.new_mutex(Board {})
     defer std.sync.Shared.release_mutex(move board)
@@ -65,9 +65,11 @@ fn follow(args: Vec<str>) needs { std.sys.Host, std.tasks.Tasks, stage.Native, p
     }
 }
 
-fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, pane.Callback } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
-    pane.sharp()
-    let f = pane.Float.open("nakoCompanion", "Nako", SIZE, false, at) ?? fail .Card
+fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Host, stage.Native, win32.Win } fails { std.sys.IoError, std.json.Bad, image.Error, stage.Error } {
+    if !(std.os.target() is .Windows) { fail .Card }
+    let f = Picture.new(false)
+    let window = f.open("nakoCompanion", at)?
+    defer win32.Floating.close(move window)
     let card = stage.Card.open(f.side.to_u32())?
     let bytes = std.sys.Fs.read(model)?
     let avatar = stage.Avatar.new(mut card, bytes.view_of())?
@@ -76,16 +78,17 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
 
     let pixels: Vec<u8> = Vec.filled(f.side * f.side * 4, 0)
     let told: Option<(i64, i64)> = .None
-    while f.listen() is .Some(senses) {
+    while window.track(4.0 * f.scale, { x, y => f.hit(x, y) }) is .Some(t) {
+        let senses = f.senses(t)
         let (cue, quit, talking, voice, thinking) = board.with_mutex { mut b => let c = b.clip; b.clip = .None; (c, b.quit, b.talking, b.voice, b.thinking) }
         if quit { return }
         if cue is .Some(clip) { me.ask(clip) }
         if senses.clicked {
             // Windows gives the keyboard only to the program that was clicked, unless that one lets others take it.
-            let _ = pane.win(c"user32.dll", c"AllowSetForegroundWindow", 0xffff_ffff)
+            let _ = win32.allow_foreground(0xffff_ffff)
             std.sys.Stdio.write_out("click\n")?
         }
-        let here = f.place()
+        let here = (std.f64.round(senses.along).to_i64(), std.f64.round(t.top.to_f64() / f.scale).to_i64())
         if told != .Some(here) {
             told = .Some(here)
             std.sys.Stdio.write_out("at ${here.0} ${here.1}\n")?
@@ -93,6 +96,6 @@ fn stay(model: str, at: Option<(i64, i64)>, board: std.sync.Shared<std.sync.Mute
         // The click opens the chat, so she doesn't answer it with a move.
         avatar.live(mut card, mut me, seconds(), stage.Senses { clicked: false, talking: talking, voice: voice, thinking: thinking, ..senses })?
         card.read(mut pixels)?
-        f.show(pixels)
+        let _ = window.present(pixels)
     }
 }
