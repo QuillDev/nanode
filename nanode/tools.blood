@@ -93,7 +93,7 @@ fn newer(key: [u8; 32], data: [u8], active: Option<Vec<u8>>) -> Option<Catalog> 
     .Some(move c)
 }
 
-fn Worker.update(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+fn Worker.update(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } {
     let root = std.path.join(w.folder, "tools")
     let key = publisher(root) ?? return
     let data = w.ask(.Post, "tools") ?? return

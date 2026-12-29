@@ -20,9 +20,9 @@ fn ask(origin: str, secret: str) -> Option<stage.Clip> needs { http.Client } {
 }
 
 /// Asks every two seconds until the window closes. An unpaired PC has no login and stays quiet.
-pub fn hear(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, stage.Native } {
+pub fn hear(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } {
     loop {
-        let secret = pane.saved_secret(folder)
+        let secret = pairing.saved_secret(folder)
         if secret != "" && ask(origin, secret) is .Some(clip) { board.with_mutex { mut b => b.clip = .Some(clip) } }
         for _ in 0..20u64 {
             if board.with_mutex({ mut b => b.quit }) { return }

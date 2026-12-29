@@ -10,10 +10,9 @@ Package {
         Dep { name: "ui.tokens" }
         Dep { name: "nako.ui", allow_ffi: true }
         Dep { name: "nako.platform", allow_ffi: true }
-        Dep { name: "stage", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }
-        Dep { name: "pane", allow_ffi: true }
+        Dep { name: "pairing", allow_ffi: true }
     ]
     ffi: Ffi {
         // The program's icon, made from icon/nanode.rc by build.sh.

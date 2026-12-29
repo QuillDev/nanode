@@ -45,7 +45,7 @@ fn Worker.request(w: Worker, method: http.Method, path: str, lease: str, gpu: st
     } catch { _ => fail Trouble.Offline }
 }
 
-fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "", offset: u64 = 0) -> Vec<u8> needs { http.Client, std.sys.Fs, stage.Native } fails { Trouble } {
+fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", move body: Vec<u8> = [], gpu: str = "", offset: u64 = 0) -> Vec<u8> needs { http.Client, std.sys.Fs, nako.platform.Win } fails { Trouble } {
     let r = w.request(method, path, lease, gpu, offset)?
     let sent = try {
         if body.len() > 0 { r = r.with_bytes_body(move body) }
@@ -55,7 +55,7 @@ fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", mo
     for c in sent.headers.get_all("Set-Cookie") {
         if c.starts_with("__Host-nanode=") && c.len() >= 78 {
             w.secret = c[14..78].clone()
-            pane.keep_secret(w.folder, w.secret)
+            pairing.keep_secret(w.folder, w.secret)
         }
     }
     sent.body.clone()
@@ -66,20 +66,17 @@ fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>, network: bool = false)
 }
 fn quitting(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool { board.with_mutex { mut b => b.quit } }
 
-/// Suspends or resumes a tool. `f` is Windows' own call for it, and elsewhere a signal does it.
-fn freeze(child: u64, f: u64, stop: bool) -> bool needs { std.sys.Process, stage.Native } {
-    if std.os.target() is .Windows { return stage.call(f, child) == 0 }
-    let sent: Option<()> = try std.sys.Process.kill(child, if stop { std.os.SIGSTOP } else { std.os.SIGCONT })
-    sent is .Some(_)
+/// Waits while paused, and keeps the queue told. Fails when the job was lost meanwhile.
+fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, network: bool = false) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
+    w.await_ready(board, lease, network, { _ => false })?
 }
 
-/// Waits while paused, and keeps the queue told. Fails when the job was lost meanwhile.
-fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, child: u64 = 0, suspend: u64 = 0, resume: u64 = 0, network: bool = false) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.await_ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, lease: str, network: bool, pause: (bool) -> bool) needs { http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
     let frozen = false
     loop {
         if quitting(board) { fail Trouble.Quit }
         let why = stopped(board, network)
-        if child != 0 && why != "" && !frozen { frozen = freeze(child, suspend, true) }
+        if why != "" && !frozen { frozen = pause(true) }
         if seconds() >= w.beat && (lease != "" || why != "") {
             w.beat = seconds() + BEAT
             try {
@@ -92,7 +89,7 @@ fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, le
         }
         if lease != "" && seconds() > w.renewed + LEASE { fail Trouble.Refused { code: 409 } }
         if why == "" {
-            if frozen && !freeze(child, resume, false) { fail Trouble.Drawing }
+            if frozen && !pause(false) { fail Trouble.Drawing }
             return
         }
         nap(250)
@@ -102,7 +99,7 @@ fn Worker.ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, le
 @derive(std.Json)
 struct Scene { clip: str, frame: Option<i64> }
 
-fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) -> (Vec<u8>, str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) -> (Vec<u8>, str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
     if !w.avatar { fail Trouble.Drawing }
     let input = std.path.join(w.folder, "scene-${job.id}.vrm")
     let output = "$input.out"
@@ -114,7 +111,7 @@ fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, jo
     (std.sys.Fs.read(output) ?? fail Trouble.Drawing, std.sys.Fs.read_text("$output.gpu") ?? "")
 }
 
-fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
     w.renewed = seconds()
     w.beat = seconds() + BEAT
     let file = job.clip.starts_with("gpu:")
@@ -159,14 +156,14 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job
 }
 
 /// Runs until the window asks it to quit.
-pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>, primary: bool) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, stage.Native } {
-    let w = Worker { tools: "", origin: origin.clone(), folder: folder.clone(), secret: pane.saved_secret(folder), beat: 0, renewed: 0 }
+pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>, primary: bool) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win } {
+    let w = Worker { tools: "", origin: origin.clone(), folder: folder.clone(), secret: pairing.saved_secret(folder), beat: 0, renewed: 0 }
     let refresh: u64 = 0
     let paired = false
     while !quitting(board) {
         try {
             if !primary && !(board.with_mutex { mut b => b.paired }) { paired = false; nap(250); continue }
-            if !paired && !primary { w.secret = pane.saved_secret(folder); paired = true }
+            if !paired && !primary { w.secret = pairing.saved_secret(folder); paired = true }
             if !paired {
                 let h = std.json.decode_bytes<Hello>(w.ask(.Post, "hello")?.view_of()) ?? fail Trouble.Offline
                 if !h.paired {
@@ -177,7 +174,7 @@ pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Boar
                 paired = true
                 board.with_mutex { mut b => b.paired = true; b.code = "" }
             }
-            w.ready(board, "", 0, 0, 0, true)?
+            w.ready(board, "", true)?
             board.with_mutex { mut b =>
                 if !b.busy && b.jobs.len() == 0 { b.title = "Ready for work"; b.line = "New jobs will start automatically."; b.code = "" }
             }

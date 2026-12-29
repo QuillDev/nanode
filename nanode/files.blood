@@ -17,86 +17,42 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
 }
 
 /// Start directly, without cmd.exe. Suspend the same child while paused.
-fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
+fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
     let name = if job.clip.starts_with("gpu:") { job.clip[4..].clone() } else { "avatar" }
-    if !(std.os.target() is .Windows) { return w.run_program(board, job, name, input, output)? }
-    let av1 = name == "av1-1080p"
-    let cycles = name == "cycles" || name == "cycles-bake"
+    let av1 = std.os.target() is .Windows && name == "av1-1080p"
+    let cycles = std.os.target() is .Windows && (name == "cycles" || name == "cycles-bake")
     let root = std.path.join(w.folder, "tools")
     let exe = if av1 { std.path.join(root, "ffmpeg.exe") } else if cycles { std.path.join(root, r"blender\blender.exe") } else { resolve(root, name) ?? fail Trouble.Drawing }
     let progress = "$output.progress"
     defer { if av1 { std.sys.Fs.remove(progress) ?? () } }
-    let args = if av1 {
-        "-nostdin -y -nostats -progress \"$progress\" -stats_period 1 -hwaccel cuda -hwaccel_output_format cuda -protocol_whitelist file -f matroska -i \"$input\" -map 0 -c copy -c:v:0 av1_nvenc -preset p4 -rc vbr -cq 24 -b:v 0 -filter:v:0 scale_cuda=-2:1080:interp_algo=lanczos:format=p010le -f matroska \"$output\""
+    let args: Vec<str> = if av1 {
+        ["-nostdin", "-y", "-nostats", "-progress", progress.clone(), "-stats_period", "1", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
+         "-protocol_whitelist", "file", "-f", "matroska", "-i", input.clone(), "-map", "0", "-c", "copy", "-c:v:0", "av1_nvenc", "-preset", "p4",
+         "-rc", "vbr", "-cq", "24", "-b:v", "0", "-filter:v:0", "scale_cuda=-2:1080:interp_algo=lanczos:format=p010le", "-f", "matroska", output.clone()]
     } else if cycles {
         let action = if name == "cycles-bake" { BAKE } else { STILL }
-        "--background --factory-startup --disable-autoexec \"$input\" -E CYCLES --python-exit-code 1 --python-expr \"$OPTIX\n$action\" -- \"$output\""
-    } else { "\"$input\" \"$output\"" }
-    if exe.len() + args.len() > 30_000 { fail Trouble.Drawing }
+        ["--background", "--factory-startup", "--disable-autoexec", input.clone(), "-E", "CYCLES", "--python-exit-code", "1", "--python-expr", "$OPTIX\n$action", "--", output.clone()]
+    } else { [input.clone(), output.clone()] }
     w.ready(board, job.lease)?
     if av1 { std.sys.Fs.remove(progress) ?? () }
     let meter = Meter { total: if av1 { movie_length(input) ?? 0 } else { 0 }, start: seconds() }
-    let nt = stage.library(c"ntdll.dll")
-    let suspend = stage.symbol(nt, c"NtSuspendProcess") ?? fail Trouble.Drawing
-    let resume = stage.symbol(nt, c"NtResumeProcess") ?? fail Trouble.Drawing
-    let z = stage.Zone.new(131_072) ?? fail Trouble.Drawing
-    let startup = z.align(8)
-    z.u32(104)
-    let _ = z.zeros(96)
-    let info = z.zeros(24)
-    let program = z.text(exe)
-    let cmd = z.text("\"$exe\" $args")
-    if !pane.yes(pane.win(c"kernel32.dll", c"CreateProcessW", program, cmd, 0, 0, 0, 0x08000000, 0, 0, startup, info)) { fail Trouble.Drawing }
-    let child = stage.peek64(info)
-    let _ = pane.win(c"kernel32.dll", c"CloseHandle", stage.peek64(info + 8))
-    defer { let _ = pane.win(c"kernel32.dll", c"CloseHandle", child) }
-    let finished = false
-    defer {
-        if !finished {
-            let _ = pane.win(c"kernel32.dll", c"TerminateProcess", child, 1)
-            let _ = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 5000)
-        }
-    }
+    let child = nako.platform.Child.start(exe, args) ?? fail Trouble.Drawing
+    defer nako.platform.Child.close(move child)
     loop {
-        let state = pane.win(c"kernel32.dll", c"WaitForSingleObject", child, 250) % 4_294_967_296
-        if state == 0 {
-            finished = true
-            let code = z.zeros(8)
-            if !pane.yes(pane.win(c"kernel32.dll", c"GetExitCodeProcess", child, code)) || stage.peek32(code) != 0 { fail Trouble.Drawing }
+        let ended = child.wait(250) ?? fail Trouble.Drawing
+        if ended is .Some(success) {
+            if !success { fail Trouble.Drawing }
             return
         }
-        if state != 258 { fail Trouble.Drawing }
         if av1 { meter.update(board, progress) }
         let since = seconds()
         let paused = stopped(board) != ""
-        w.ready(board, job.lease, child, suspend, resume)?
+        w.await_ready(board, job.lease, false, { stop => child.pause(stop) })?
         if paused { meter.paused += seconds() - since }
     }
 }
 
-/// The same for a custom tool outside Windows.
-fn Worker.run_program(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, name: str, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble } {
-    let exe = resolve(std.path.join(w.folder, "tools"), name) ?? fail Trouble.Drawing
-    w.ready(board, job.lease)?
-    let child = std.sys.spawn_io(std.sys.argv_command([exe, input.clone(), output.clone()]),
-        std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) ?? fail Trouble.Drawing
-    let pid = child.pid().to_u64()
-    let result: Result<bool, Trouble> = try {
-        let done: Option<bool> = .None
-        while done is .None {
-            let ended = child.wait_within(250_000_000) ?? fail Trouble.Drawing
-            if ended is .Some(status) { done = .Some(status is std.sys.Exit.Code { code: 0 }) }
-            else { w.ready(board, job.lease, pid)? }
-        }
-        done ?? false
-    }
-    match result {
-        .Ok(good) => { let _ = std.sys.IoChild.wait(move child) ?? fail Trouble.Drawing; if !good { fail Trouble.Drawing } }
-        .Err(e) => { std.sys.IoChild.abort(move child); fail e }
-    }
-}
-
-fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, stage.Native } fails { Trouble, std.sys.IoError } {
+fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble, std.sys.IoError } {
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
     let folder = std.path.join(w.folder, "job-${job.id}")
     std.sys.Fs.make_dir_all(folder)?
@@ -105,7 +61,7 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     let output = std.path.join(folder, "gpu-output")
     let marker = std.path.join(folder, "gpu-source")
     defer std.sys.Fs.remove(output) ?? ()
-    w.ready(board, job.lease, 0, 0, 0, true)?
+    w.ready(board, job.lease, true)?
     let details = w.source(job.lease)?
     board.with_mutex { mut b =>
         for slot in mut b.jobs {

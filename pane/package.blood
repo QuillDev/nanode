@@ -1,7 +1,0 @@
-/// Saved pairing and worker process helpers.
-Package {
-    name: "pane"
-    version: "0.1.0"
-    deps: [Dep { name: "stage", allow_ffi: true }]
-    ffi: Ffi {}
-}

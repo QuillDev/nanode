@@ -1,0 +1,7 @@
+/// Saved pairing shared by both clients.
+Package {
+    name: "pairing"
+    version: "0.1.0"
+    deps: [Dep { name: "nako.platform", allow_ffi: true }]
+    ffi: Ffi {}
+}
