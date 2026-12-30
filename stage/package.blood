@@ -3,7 +3,7 @@ Package {
     name: "stage"
     version: "0.1.0"
     entry: "stage.main"
-    deps: [Dep { name: "image", source: .Blood }]
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "nako.platform", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["@indirect", "LoadLibraryExA", "GetProcAddress", "dlopen", "dlsym", "calloc", "memcpy"]
         windows: Link { libs: ["kernel32"] }
