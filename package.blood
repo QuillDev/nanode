@@ -1,0 +1,2 @@
+/// The renderer is both a program and a dependency of Live and the server.
+Package { name: "nanode", entry: "stage.main" }

@@ -22,12 +22,12 @@ fn Board.rows(b: Board) -> Vec<Row> {
         if job.output > 0 { sizes.push(" · Output ${job.output / 1_000_000} MB") }
         let waiting = !job.active
         let state = match job.phase {
-            .Download => if waiting { "Waiting to download" } else if b.down == "" { "Starting download" } else { b.down },
+            .Download => if waiting { "Waiting to download" } else if b.down == "" { "Starting download" } else { b.down.clone() },
             .Compute => if waiting { "Waiting for GPU" } else if b.full { "GPU paused for full screen" } else if !video { "Running $tool" } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
-            .Upload => if waiting { "Waiting to upload" } else if b.up == "" { "Preparing upload" } else { b.up },
+            .Upload => if waiting { "Waiting to upload" } else if b.up == "" { "Preparing upload" } else { b.up.clone() },
         }
         let color: u32 = if waiting || b.manual { 0x71717a } else { match job.phase { .Download => 0x2563eb, .Compute => 0x9333ea, .Upload => 0x047857 } }
-        rows.push(Row { id: job.id, title: title.clone(), state: state.clone(), extra: job.early.clone(), sizes: sizes.clone(), tool: tool.clone(), name: job.name.clone(), color: color })
+        rows.push(Row { id: job.id, title: title.clone(), state: move state, extra: job.early.clone(), sizes: sizes.clone(), tool: tool.clone(), name: job.name.clone(), color: color })
     }
     rows
 }
