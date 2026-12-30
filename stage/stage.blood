@@ -13,10 +13,10 @@ struct Scene { clip: str, frame: Option<i64> }
 
 /// `stage MODEL CLIP FRAME OUT.png` or `avatar MODEL OUTPUT` with MODEL.json
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
-    provide { std.Unsafe } { provide { Native } { still()? } }
+    provide { std.Unsafe } { provide { Native, nako.platform.MediaApi } { still()? } }
 }
 
-fn still() needs { std.sys.Host, Native } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
+fn still() needs { std.sys.Host, Native, nako.platform.MediaApi } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, image.Error, Error } {
     let args = std.os.args()
     let worker = args.len() == 2
     if !worker && args.len() != 4 { fail .Frame }
@@ -36,12 +36,14 @@ fn still() needs { std.sys.Host, Native } fails { std.sys.IoError, std.Malformed
         std.sys.Fs.write(if worker { args[1] } else { args[3] }, image.png_encode(image.Image { w: side, h: side, pixels: move pixels })?)?
         return
     }
-    let count = (clip.seconds() * 24.0).to_u64()
-    let video = Video.open(side.to_u64())?
+    let fps: u32 = 24
+    let count = (clip.seconds() * fps.to_f64()).to_u64()
+    let video = nako.platform.WindowsEncoder.open(side, side, fps, 7_000_000) ?? fail .Video
+    defer nako.platform.WindowsEncoder.close(move video)
     for i in 0..count {
         avatar.show(mut card, clip, i.to_f64() / count.to_f64())?
         card.read(mut pixels)?
-        video.add(pixels)?
+        video.add(pixels) ?? fail .Video
     }
-    std.sys.Fs.write(args[1], video.finish()?)?
+    std.sys.Fs.write(args[1], video.finish() ?? fail .Video)?
 }

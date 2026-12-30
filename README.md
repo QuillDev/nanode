@@ -2,7 +2,7 @@
 
 Runs approved GPU tools on paired Windows PCs and Macs for a queue you run. Stills are 1000 × 1000 PNGs and clips are silent H.264 at 24 fps. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.24, apart from the shader (`stage/toon.wgsl`) and the page a browser opens (`site/`).
 
-- `stage` poses and draws the avatar with Vulkan, and encodes clips with the encoder in Windows.
+- `stage` poses and draws the avatar with Vulkan, and sends clip frames to `platform` for Windows H.264 encoding.
 - `nanode` is the app: pairing, transfers, scheduling, tool updates and the last 200 events in History.
 - `queue` and `server` are the queue, its website and its commands.
 - `native` hosts the worker window with `nako-ui` controls and the transparent desktop window. `platform` handles the tray, full screen detection and child processes.
