@@ -99,7 +99,7 @@ fn Worker.await_ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board
 @derive(std.Json)
 struct Scene { clip: str, frame: Option<i64> }
 
-fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) -> (Vec<u8>, str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
+fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) -> (Vec<u8>, str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
     if !w.avatar { fail Trouble.Drawing }
     let input = std.path.join(w.folder, "scene-${job.id}.vrm")
     let output = "$input.out"
@@ -111,7 +111,7 @@ fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, jo
     (std.sys.Fs.read(output) ?? fail Trouble.Drawing, std.sys.Fs.read_text("$output.gpu") ?? "")
 }
 
-fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
+fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
     w.renewed = seconds()
     w.beat = seconds() + BEAT
     let file = job.clip.starts_with("gpu:")
@@ -156,7 +156,7 @@ fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job
 }
 
 /// Runs until the window asks it to quit.
-pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>, primary: bool) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win } {
+pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>, primary: bool) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } {
     let w = Worker { tools: "", origin: origin.clone(), folder: folder.clone(), secret: pairing.saved_secret(folder), beat: 0, renewed: 0 }
     let refresh: u64 = 0
     let paired = false

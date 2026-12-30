@@ -17,7 +17,7 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
 }
 
 /// Start directly, without cmd.exe. Suspend the same child while paused.
-fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble } {
+fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
     let name = if job.clip.starts_with("gpu:") { job.clip[4..].clone() } else { "avatar" }
     let av1 = std.os.target() is .Windows && name == "av1-1080p"
     let cycles = std.os.target() is .Windows && (name == "cycles" || name == "cycles-bake")
@@ -52,7 +52,7 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     }
 }
 
-fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win } fails { Trouble, std.sys.IoError } {
+fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble, std.sys.IoError } {
     if !w.tools.contains(",${job.clip},") || job.clip.contains(",") { fail Trouble.Drawing }
     let folder = std.path.join(w.folder, "job-${job.id}")
     std.sys.Fs.make_dir_all(folder)?
