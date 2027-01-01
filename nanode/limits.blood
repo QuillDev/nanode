@@ -1,0 +1,137 @@
+/// Keeping the graphics card's total use under the owner's targets.
+namespace nanode
+
+/// Free video memory a game needs left over.
+const ROOM: u64 = 536_870_912
+/// How long the tool may run ahead of its share, in percent of a second.
+const AHEAD: i64 = 100_000
+const BEHIND: i64 = -300_000
+/// Each point of the trend averages this much time, and it keeps ten minutes.
+const POINT: u64 = 5000
+const POINTS: u64 = 120
+
+/// The most the card may be used in all, in percent, while an app fills the screen and otherwise. 100 is no limit.
+@derive(Copy, Eq, std.Json)
+pub struct Targets { pub gaming: u32 = 80, pub idle: u32 = 100 }
+
+/// What a look found: percent used by nanode's tool and by everything else, and free video memory.
+@derive(Copy)
+pub struct Use { pub own: u32, pub other: u32, pub free: u64 }
+
+@derive(Copy, Eq)
+pub enum Why { Target, Others, Memory, Unknown }
+
+/// The tool earns time while the card has room under the target and spends it while it runs.
+@derive(Copy)
+pub struct Turn { pub hold: bool = false, pub why: Option<Why> = .None, credit: i64 = 0 }
+
+/// Whether the tool waits for other apps, not just for its own share to come round.
+fn Turn.crowded(t: Turn) -> bool { t.hold && t.why != .Some(.Target) }
+
+/// Moves on by one look, `ms` after the last.
+fn Turn.step(t: Turn, targets: Targets, full: bool, ms: u64, seen: Option<Use>) -> Turn {
+    let .Some(u) = seen else { return if full { Turn { hold: true, why: .Some(.Unknown) } } else { Turn {} } }
+    if full && u.free < ROOM { return Turn { hold: true, why: .Some(.Memory) } }
+    let target = if full { targets.gaming } else { targets.idle }
+    if target >= 100 { return Turn {} }
+    let left = target.to_i64() - u.other.to_i64()
+    // Others have to ease off further to let the tool back in than it took to stop it.
+    if left < (if t.why == .Some(.Others) { 15 } else { 5 }) { return Turn { hold: true, why: .Some(.Others) } }
+    let credit = std.num.clamp(t.credit + (left - u.own.to_i64()) * ms.to_i64(), BEHIND, AHEAD)
+    let why: Option<Why> = if credit < 0 { .Some(.Target) } else if credit < AHEAD && t.why == .Some(.Target) { .Some(.Target) } else { .None }
+    Turn { hold: credit < 0, why, credit }
+}
+
+/// The last ten minutes, oldest first.
+pub struct Trend { pub points: Vec<Use> = [], own: u64 = 0, other: u64 = 0, looks: u64 = 0, since: u64 = 0 }
+
+fn Trend.add(mut t: Trend, now: u64, u: Use) {
+    t.own += u.own.to_u64()
+    t.other += u.other.to_u64()
+    t.looks += 1
+    if now + 500 < t.since + POINT && t.points.len() > 0 { return }
+    if t.points.len() >= POINTS { t.points = t.points.slice(t.points.len() + 1 - POINTS, t.points.len()) }
+    t.points.push(Use { own: (t.own / t.looks).to_u32(), other: (t.other / t.looks).to_u32(), free: u.free })
+    t.own = 0
+    t.other = 0
+    t.looks = 0
+    t.since = now
+}
+
+/// Splits what the card did between nanode's programs and the rest.
+fn split(seen: nako.platform.GraphicsUse, own: Vec<u32>) -> Use {
+    let u = Use { own: 0, other: 0, free: seen.load.free }
+    for p in seen.programs { if own.contains(p.id) { u.own += p.percent } else { u.other += p.percent } }
+    if u.own > 100 { u.own = 100 }
+    if u.other > 100 { u.other = 100 }
+    u
+}
+
+fn read_targets(text: str) -> Targets {
+    let t = std.json.decode<Targets>(text) ?? return Targets {}
+    Targets { gaming: std.num.min(t.gaming, 100), idle: std.num.min(t.idle, 100) }
+}
+fn saved_targets(folder: str) -> Targets needs { std.sys.Fs } { read_targets(std.sys.Fs.read_text(std.path.join(folder, "targets.json")) ?? "") }
+fn save_targets(folder: str, t: Targets) needs { std.sys.Fs } { std.sys.Fs.write_atomic(std.path.join(folder, "targets.json"), std.bytes.of_str(std.json.encode(t))) ?? () }
+
+const GIB: u64 = 1_073_741_824
+
+/// The card's average use over ten minutes with a tool that takes all it can while it runs.
+fn settled(targets: Targets, full: bool, other: u32) -> u64 {
+    let t = Turn {}
+    let used: u64 = 0
+    for _ in 0..600 {
+        let own: u32 = if t.hold { 0 } else { 100 - other }
+        used += (own + other).to_u64()
+        t = t.step(targets, full, 1000, .Some(Use { own, other, free: GIB }))
+    }
+    used / 600
+}
+
+test "the card's average use settles on the target, whatever else is running" {
+    let targets = Targets { gaming: 80, idle: 50 }
+    for other in [0u32, 20, 40, 57, 70] {
+        let used = settled(targets, true, other)
+        assert used >= 78 && used <= 82
+    }
+    let used = settled(targets, false, 10)
+    assert used >= 48 && used <= 52
+    assert settled(Targets {}, false, 30) == 100
+}
+
+test "the tool waits while others fill the target, and comes back once they clearly ease off" {
+    let targets = Targets { gaming: 80, idle: 100 }
+    let t = Turn {}.step(targets, true, 1000, .Some(Use { own: 20, other: 78, free: GIB }))
+    assert t.crowded()
+    t = t.step(targets, true, 1000, .Some(Use { own: 0, other: 70, free: GIB }))
+    assert t.crowded()
+    t = t.step(targets, true, 1000, .Some(Use { own: 0, other: 60, free: GIB }))
+    assert !t.hold
+    assert t.step(targets, true, 1000, .Some(Use { own: 0, other: 10, free: 1 })).why == .Some(.Memory)
+    assert t.step(targets, true, 1000, .None).crowded()
+    assert !t.step(targets, false, 1000, .None).hold
+    assert Turn {}.step(Targets { gaming: 0, idle: 0 }, false, 1000, .Some(Use { own: 0, other: 0, free: GIB })).crowded()
+}
+
+test "the trend averages looks into points and drops the oldest" {
+    let t = Trend {}
+    t.add(0, Use { own: 10, other: 0, free: 0 })
+    for i in 1..6 { t.add(i * 1000, Use { own: if i < 4 { 0 } else { 100 }, other: 50, free: 0 }) }
+    assert t.points.len() == 2 && t.points[0].own == 10 && t.points[1].own == 40 && t.points[1].other == 50
+    for i in 2..200 { t.add(i * 5000, Use { own: 1, other: 2, free: 0 }) }
+    assert t.points.len() == 120 && t.points[0].own == 1
+}
+
+test "a program's use counts as nanode's only when nanode started it" {
+    let seen = nako.platform.GraphicsUse { load: nako.platform.GraphicsLoad { percent: 90, free: GIB }, at: 1, programs: [
+        nako.platform.ProgramLoad { id: 7, percent: 30 }, nako.platform.ProgramLoad { id: 8, percent: 55 }, nako.platform.ProgramLoad { id: 9, percent: 5 },
+    ] }
+    let u = split(seen, [7, 9])
+    assert u.own == 35 && u.other == 55
+}
+
+test "saved targets survive, and a damaged file gives the usual ones" {
+    assert read_targets(std.json.encode(Targets { gaming: 35, idle: 60 })) == Targets { gaming: 35, idle: 60 }
+    assert read_targets("{\"gaming\":900,\"idle\":5}") == Targets { gaming: 100, idle: 5 }
+    assert read_targets("no") == Targets {}
+}

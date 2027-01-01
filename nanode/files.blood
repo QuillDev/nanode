@@ -47,7 +47,11 @@ fn Worker.finish(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, j
     if meter.start == 0 { meter.start = seconds() }
     let low = false
     loop {
-        let full = board.with_mutex { mut b => b.full }
+        let programs = child.programs()
+        let full = board.with_mutex { mut b =>
+            for id in programs { if !b.programs.contains(id) { b.programs.push(id) } }
+            b.full
+        }
         // Windows refuses until the tool starts using the card, so keep asking.
         if low != full && child.yield_to_others(full) { low = full }
         let ended = child.wait(250) ?? fail Trouble.Drawing

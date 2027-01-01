@@ -9,7 +9,9 @@ fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { nako.platform
     let menu = nako.platform.TrayMenu { id: CLASS, title: "nanode", rows: ["Open nanode", "Quit"] }
     let tray = nako.platform.WindowsTray.open(move menu, 1)
     let looked: u64 = 0
+    let (read, at): (u64, u64) = (0, 0)
     let turn = Turn {}
+    let before: Vec<u32> = []
     while !quitting(board) {
         let up = tray.visible()
         board.with_mutex { mut b => b.tray = up }
@@ -22,13 +24,27 @@ fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { nako.platform
         if now - looked > 750_000_000 {
             looked = now
             let full = nako.platform.fullscreen()
-            let ms = now / 1_000_000
-            turn = turn.step(full, ms, if full && turn.due(ms) { nako.platform.graphics_load() } else { .None })
-            board.with_mutex { mut b =>
+            let close = board.with_mutex { mut b =>
+                let changed = b.full != full
                 b.full = full
-                b.hold = turn.hold
-                b.crowded = turn.crowded
+                b.busy || b.watched || changed
             }
+            let ms = now / 1_000_000
+            // Nothing is waiting on the answer while no tool runs and nobody looks.
+            if ms - read < (if close { 750 } else { POINT - 500 }) { continue }
+            let found = nako.platform.graphics_use(at)
+            board.with_mutex { mut b =>
+                // A program that just ended can still show up in this look.
+                let own = std.mem.take(mut b.programs)
+                for id in own { before.push(id) }
+                let seen: Option<Use> = if found is .Some(f) { at = f.at; .Some(split(f, before)) } else { .None }
+                before = own
+                turn = turn.step(b.targets, full, ms - read, seen)
+                if seen is .Some(u) { b.trend.add(ms, u) }
+                b.seen = seen
+                b.turn = turn
+            }
+            read = ms
         }
     }
     nako.platform.WindowsTray.close(move tray)

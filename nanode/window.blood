@@ -8,7 +8,7 @@ const DARK: u32 = 0x18181b
 const PAUSE: u64 = 100
 const COPY: u64 = 101
 
-struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, crowded: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool }
+struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, crowded: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool, card: bool = false, targets: Targets = Targets {}, turn: Turn = Turn {}, seen: Option<Use> = .None, points: Vec<Use> = [] }
 
 fn draw(s: Screen, mut v: ui.View<u64>) {
     let left = (v.width() - WIDTH) / 2.0
@@ -17,8 +17,9 @@ fn draw(s: Screen, mut v: ui.View<u64>) {
     p.open(area)
     p.block(area, PAGE, 0.0)
     let title = if s.manual { "Paused" } else if s.crowded { "GPU paused" } else { s.title }
-    let line = if s.manual { "Resume to continue processing jobs." } else if s.crowded { "Resumes when your game needs the GPU less." } else if s.full { "Running at low priority while you game." } else { s.line }
+    let line = if s.manual { "Resume to continue processing jobs." } else if s.crowded { "Resumes when other apps need the GPU less." } else if s.full { "Running at low priority while you game." } else { s.line }
     if s.history { timeline(s, mut p, left) }
+    else if s.card { card(s, mut p, left) }
     else if s.rows.len() > 0 {
         activity(s, mut p, left)
     } else {
@@ -33,9 +34,16 @@ fn draw(s: Screen, mut v: ui.View<u64>) {
         }
     }
     p.open(area)
-    if !s.history { p.button(nako.ui.spot(left + 22.0, 410.0, 100.0, 44.0), nako.ui.Button { label: "History", size: 14.0, kind: .Quiet }, HISTORY) }
-    p.button(nako.ui.spot(left + (if s.history { 22.0 } else { 132.0 }), 410.0, if s.history { 350.0 } else { 240.0 }, 44.0), nako.ui.Button { label: if s.manual { "Resume" } else { "Pause" }, kind: .Main }, PAUSE)
-    p.show(mut v, { _, _ => 0 })
+    let wide = s.history || s.card
+    if !wide {
+        p.button(nako.ui.spot(left + 22.0, 410.0, 92.0, 44.0), nako.ui.Button { label: "History", size: 14.0, kind: .Quiet }, HISTORY)
+        p.button(nako.ui.spot(left + 124.0, 410.0, 64.0, 44.0), nako.ui.Button { label: "GPU", size: 14.0, kind: .Quiet }, CARD)
+    }
+    p.button(nako.ui.spot(left + (if wide { 22.0 } else { 198.0 }), 410.0, if wide { 350.0 } else { 174.0 }, 44.0), nako.ui.Button { label: if s.manual { "Resume" } else { "Pause" }, kind: .Main }, PAUSE)
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        p.show(mut v, { _, _ => 0 })
+        if s.card { sliders(s, mut v, left) }
+    }
 }
 
 fn on(mut s: Screen, move id: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
@@ -82,7 +90,9 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             if s.history && s.revision != b.revision { s.events = b.events.map({ e => Event { time: local_time(e.time), text: e.text.clone() } }); s.revision = b.revision }
             s.manual = b.manual
             s.full = b.full && b.busy
-            s.crowded = b.crowded && b.busy
+            s.crowded = b.turn.crowded() && b.busy
+            b.watched = s.card && !hidden
+            if s.card { s.full = b.full; s.targets = b.targets; s.turn = b.turn; s.seen = b.seen; s.points = b.trend.points.clone() }
             let raised = b.raise
             b.raise = false
             (b.quit, raised, b.tray)
@@ -93,10 +103,14 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         if !hidden {
             // Draws only when something the window shows has changed.
             let found = false
-            let key = "${s.history}|${s.offset}|${s.revision}|"
+            let key = "${s.card}|${s.history}|${s.offset}|${s.revision}|"
             for row in s.rows {
                 if row.id == s.selected { found = true }
                 key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
+            }
+            if s.card {
+                key.push("${verdict(s)}|${s.targets.gaming}|${s.targets.idle}|${s.points.len()}|")
+                if s.seen is .Some(u) { key.push("${u.own}|${u.other}|") }
             }
             if !found { s.selected = 0 }
             let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.crowded}${s.copied}"
@@ -120,11 +134,17 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.action = 0
             let _ = window.route_event_with(event, mut scene, mut s, draw, on)
             let what = s.action
-            if what == BACK { s.selected = 0; s.history = false }
+            if what == BACK { s.selected = 0; s.history = false; s.card = false }
+            if what == CARD { s.card = true; s.selected = 0 }
+            if what >= GAMING {
+                let (done, targets) = board.with_mutex { mut b => (b.targets.drag(what), b.targets) }
+                s.targets = targets
+                if done { save_targets(folder, targets) }
+            }
             if what == HISTORY { s.history = true; s.offset = 0; s.selected = 0 }
             if what == OLDER && s.offset + PER_PAGE < s.events.len() { s.offset += PER_PAGE }
             if what == NEWER && s.offset >= PER_PAGE { s.offset -= PER_PAGE }
-            if what >= DETAILS && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
+            if what >= DETAILS && what < CARD && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
             if what == PAUSE {
                 let paused = board.with_mutex { mut b => b.manual = !b.manual; b.manual }
                 record(board, folder, if paused { "Paused" } else { "Resumed" })
