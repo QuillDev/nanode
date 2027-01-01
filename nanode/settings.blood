@@ -1,0 +1,83 @@
+/// The graphics card's recent use, and the targets nanode keeps it under.
+namespace nanode
+
+const SETTINGS: u64 = 120
+/// A target's message is one of these plus the percent. The `SET` ones end a drag.
+const GAMING: u64 = 1000
+const IDLE: u64 = 2000
+const SET: u64 = 500
+const OWN: u32 = 0x9333ea
+
+/// The target a slider asks for, in steps of five, and whether to save it.
+fn Targets.drag(mut t: Targets, what: u64) -> bool {
+    if what < GAMING || what >= IDLE + 1000 { return false }
+    let n = (what % SET).to_u32()
+    if what < IDLE { t.gaming = n } else { t.idle = n }
+    what % 1000 >= SET
+}
+fn dragged(base: u64, part: f32, done: bool) -> u64 { base + std.f32.round(part * 20.0).to_u64() * 5 + (if done { SET } else { 0 }) }
+
+fn verdict(s: Screen) -> str {
+    let target = if s.full { s.targets.gaming } else { s.targets.idle }
+    let other = if s.seen is .Some(u) { u.other } else { 0 }
+    if s.manual { return "Paused" }
+    match s.turn.why {
+        .Some(.Unknown) => "Waiting, this graphics card can't be read",
+        .Some(.Memory) => "Waiting, video memory is almost full",
+        .Some(.Others) => "Waiting, other apps are using $other%",
+        .Some(.Target) => "Slowed to stay at $target%",
+        .None => if s.busy { "Running" } else { "Ready" },
+    }
+}
+
+fn settings(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
+    p.button(nako.ui.spot(left + 22.0, 16.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
+    p.write(nako.ui.spot(left + 114.0, 16.0, 166.0, 32.0), "Settings", nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
+    p.write(nako.ui.spot(left + 22.0, 60.0, 350.0, 24.0), verdict(s), nako.ui.Type { size: 15.0, ink: DARK, face: nako.ui.SEMIBOLD })
+    let small = nako.ui.Type { size: 12.0, ink: 0x62626d }
+    let at = nako.ui.spot(left + 54.0, 120.0, 318.0, 130.0)
+    if s.seen is .Some(u) {
+        p.block(nako.ui.spot(left + 54.0, 97.0, 8.0, 8.0), DARK, 4.0)
+        p.write(nako.ui.spot(left + 67.0, 91.0, 90.0, 20.0), "Total ${std.num.min(u.own + u.other, 100)}%", small)
+        p.block(nako.ui.spot(left + 160.0, 97.0, 8.0, 8.0), OWN, 4.0)
+        p.write(nako.ui.spot(left + 173.0, 91.0, 110.0, 20.0), "nanode ${u.own}%", small)
+    }
+    for (i, word) in [(0u64, "100%"), (1, "50%"), (2, "0%")] {
+        let y = at.y + i.to_f32() * at.h / 2.0
+        p.block(nako.ui.spot(at.x, y - 0.5, at.w, 1.0), 0xdfe1e6, 0.0)
+        p.write(nako.ui.spot(left + 10.0, y - 8.0, 38.0, 16.0), word, nako.ui.Type { align: .Right, ..small })
+    }
+    let n = s.points.len()
+    if n > 1 {
+        // New points come in on the right.
+        let w = at.w * (n - 1).to_f32() / (POINTS - 1).to_f32()
+        let room = nako.ui.spot(at.x + at.w - w, at.y, w, at.h)
+        let all: Vec<f64> = s.points.map({ u => std.num.min(u.own + u.other, 100).to_f64() })
+        let own: Vec<f64> = s.points.map({ u => u.own.to_f64() })
+        p.path(room, 2.0, "", nako.ui.line_path(all, 100.0, room.w, room.h), DARK)
+        p.path(room, 2.0, "", nako.ui.line_path(own, 100.0, room.w, room.h), OWN)
+    }
+    let target = if s.full { s.targets.gaming } else { s.targets.idle }
+    p.path(nako.ui.spot(at.x, at.y + (100 - target).to_f32() / 100.0 * at.h, at.w, 1.0), 1.5, "5 4", "M0 0H${at.w}", 0xdb2777)
+    p.write(nako.ui.spot(at.x, at.y + at.h + 6.0, 120.0, 16.0), "10 min ago", small)
+    p.write(nako.ui.spot(at.x + at.w - 120.0, at.y + at.h + 6.0, 120.0, 16.0), "Now", nako.ui.Type { align: .Right, ..small })
+    for (y, label, value) in [(292.0f32, "GPU limit in full screen", s.targets.gaming), (342.0, "GPU limit otherwise", s.targets.idle)] {
+        p.write(nako.ui.spot(left + 22.0, y, 250.0, 22.0), label, nako.ui.Type { size: 14.0, ink: DARK })
+        p.write(nako.ui.spot(left + 272.0, y, 100.0, 22.0), if value >= 100 { "No limit" } else { "$value%" }, nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Right })
+    }
+}
+
+fn sliders(s: Screen, mut v: ui.View<u64>, left: f32) {
+    let look = nako.ui.Slider { track: .Some(ui.Color.from_rgb(0xdfe1e6, 1.0)), fill: .Some(ui.Color.from_rgb(0xdb2777, 1.0)), knob: .Some(ui.Color.from_rgb(0xffffff, 1.0)), edge: .Some(ui.Color.from_rgb(DARK, 1.0)) }
+    v.col("targets", ui.Box { w: .Hug, h: .Hug, gap: 26.0, pad: ui.Insets { left: left + 22.0, top: 314.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        nako.ui.slider(mut v, "gaming", "GPU limit in full screen", 350.0, s.targets.gaming.to_f32() / 100.0, look) { part, done => dragged(GAMING, part, done) }
+        nako.ui.slider(mut v, "idle", "GPU limit otherwise", 350.0, s.targets.idle.to_f32() / 100.0, look) { part, done => dragged(IDLE, part, done) }
+    }
+}
+
+test "a slider sets its own target, and only letting go saves it" {
+    let t = Targets { gaming: 80, idle: 100 }
+    assert !t.drag(dragged(GAMING, 0.62, false)) && t == Targets { gaming: 60, idle: 100 }
+    assert t.drag(dragged(IDLE, 1.0, true)) && t.drag(dragged(GAMING, 0.0, true)) && t == Targets { gaming: 0, idle: 100 }
+    assert !t.drag(PAUSE) && t.gaming == 0
+}

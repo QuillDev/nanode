@@ -8,7 +8,7 @@ const DARK: u32 = 0x18181b
 const PAUSE: u64 = 100
 const COPY: u64 = 101
 
-struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, crowded: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool }
+struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, crowded: bool, copied: bool, w: f32 = WIDTH, h: f32 = HEIGHT, recent: Vec<Past> = [], listed: u64 = 0, asked: u64 = MORE, shown: u64 = 0, scrolls: nako.ui.Scrolls = nako.ui.Scrolls {}, settings: bool = false, targets: Targets = Targets {}, turn: Turn = Turn {}, seen: Option<Use> = .None, points: Vec<Use> = [] }
 
 fn draw(s: Screen, mut v: ui.View<u64>) {
     let left = (v.width() - WIDTH) / 2.0
@@ -16,26 +16,32 @@ fn draw(s: Screen, mut v: ui.View<u64>) {
     let p = nako.ui.Paper<u64> { text: s.text.clone(), theme: nako.ui.Theme { paper: PAGE, accent: if s.manual { 0xdb2777 } else { DARK }, fill: 0x3f3f46, ink: 0xffffff } }
     p.open(area)
     p.block(area, PAGE, 0.0)
-    let title = if s.manual { "Paused" } else if s.crowded { "GPU paused" } else { s.title }
-    let line = if s.manual { "Resume to continue processing jobs." } else if s.crowded { "Resumes when your game needs the GPU less." } else if s.full { "Running at low priority while you game." } else { s.line }
-    if s.history { timeline(s, mut p, left) }
-    else if s.rows.len() > 0 {
-        activity(s, mut p, left)
+    if s.settings { settings(s, mut p, left) }
+    else if s.selected != 0 { details(s, mut p, left) }
+    else if s.code != "" {
+        if s.face is .Some(face) { p.image(nako.ui.spot(left + 157.0, 64.0, 80.0, 80.0), face, 17.6) }
+        p.write(nako.ui.spot(left + 22.0, 166.0, 350.0, 34.0), s.title, nako.ui.Type { size: 23.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
+        p.write(nako.ui.spot(left + 22.0, 204.0, 350.0, 22.0), s.line, nako.ui.Type { size: 14.0, ink: 0x62626d, align: .Center })
+        p.write(nako.ui.spot(left + 22.0, 246.0, 350.0, 36.0), s.code, nako.ui.Type { size: 24.0, ink: DARK, face: 3, align: .Center })
+        p.button(nako.ui.spot(left + 147.0, 296.0, 100.0, 36.0), nako.ui.Button { label: if s.copied { "Copied" } else { "Copy ID" }, size: 14.0, kind: .Quiet }, COPY)
     } else {
-        let pairing = s.code != ""
-        let y: f32 = if pairing { 64.0 } else { 118.0 }
-        if s.face is .Some(face) { p.image(nako.ui.spot(left + 157.0, y, 80.0, 80.0), face, 17.6) }
-        p.write(nako.ui.spot(left + 22.0, y + 102.0, 350.0, 34.0), if pairing { s.title } else { title }, nako.ui.Type { size: 23.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
-        p.write(nako.ui.spot(left + 22.0, y + 140.0, 350.0, 22.0), if pairing { s.line } else { line }, nako.ui.Type { size: 14.0, ink: 0x62626d, align: .Center })
-        if pairing {
-            p.write(nako.ui.spot(left + 22.0, 246.0, 350.0, 36.0), s.code, nako.ui.Type { size: 24.0, ink: DARK, face: 3, align: .Center })
-            p.button(nako.ui.spot(left + 147.0, 296.0, 100.0, 36.0), nako.ui.Button { label: if s.copied { "Copied" } else { "Copy ID" }, size: 14.0, kind: .Quiet }, COPY)
-        }
+        let working = s.rows.len() > 0
+        let title = if s.manual { "Paused" } else if s.crowded { "Waiting for the GPU" } else if working { "Working" } else { s.title }
+        let line = if s.manual { "Resume to take jobs." } else if s.crowded { "Resumes when other apps need the GPU less." } else if s.full { "At low priority while you're in full screen." } else if working { "" } else { s.line }
+        if s.face is .Some(face) { p.image(nako.ui.spot(left + 22.0, 16.0, 44.0, 44.0), face, 9.7) }
+        p.write(nako.ui.spot(left + 78.0, if line == "" { 25.0 } else { 14.0 }, 294.0, 26.0), title, nako.ui.Type { size: 18.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.write(nako.ui.spot(left + 78.0, 40.0, 294.0, 20.0), line, nako.ui.Type { size: 13.0, ink: 0x62626d })
+        jobs(s, mut p, left)
     }
     p.open(area)
-    if !s.history { p.button(nako.ui.spot(left + 22.0, 410.0, 100.0, 44.0), nako.ui.Button { label: "History", size: 14.0, kind: .Quiet }, HISTORY) }
-    p.button(nako.ui.spot(left + (if s.history { 22.0 } else { 132.0 }), 410.0, if s.history { 350.0 } else { 240.0 }, 44.0), nako.ui.Button { label: if s.manual { "Resume" } else { "Pause" }, kind: .Main }, PAUSE)
-    p.show(mut v, { _, _ => 0 })
+    let y = s.h - 66.0
+    if !s.settings { p.button(nako.ui.spot(left + 22.0, y, 110.0, 44.0), nako.ui.Button { label: "Settings", size: 14.0, kind: .Quiet }, SETTINGS) }
+    let x: f32 = if s.settings { 22.0 } else { 142.0 }
+    p.button(nako.ui.spot(left + x, y, 372.0 - x, 44.0), nako.ui.Button { label: if s.manual { "Resume" } else { "Pause" }, kind: .Main }, PAUSE)
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        p.show(mut v, { _, _ => 0 })
+        if s.settings { sliders(s, mut v, left) }
+    }
 }
 
 fn on(mut s: Screen, move id: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
@@ -73,16 +79,25 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
     let dirty = true
     let shown = ""
     loop {
+        let kept: u64 = 0
         let (quit, raise, tray) = board.with_mutex { mut b =>
             s.title = b.title.clone()
             s.line = b.line.clone()
             s.code = b.code.clone()
             s.busy = b.busy || b.jobs.len() > 0
             s.rows = b.rows()
-            if s.history && s.revision != b.revision { s.events = b.events.map({ e => Event { time: local_time(e.time), text: e.text.clone() } }); s.revision = b.revision }
+            if s.listed != b.revision || s.shown != s.asked {
+                s.recent = b.latest(s.asked)
+                for job in mut s.recent { job.at = local_time(job.at) }
+                s.listed = b.revision
+                s.shown = s.asked
+            }
+            kept = b.recent.len()
             s.manual = b.manual
             s.full = b.full && b.busy
-            s.crowded = b.crowded && b.busy
+            s.crowded = b.turn.crowded() && b.busy
+            b.watched = s.settings && !hidden
+            if s.settings { s.full = b.full; s.targets = b.targets; s.turn = b.turn; s.seen = b.seen; s.points = b.trend.points.clone() }
             let raised = b.raise
             b.raise = false
             (b.quit, raised, b.tray)
@@ -90,13 +105,23 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
         if quit { return true }
         s.copied = s.code != "" && copied == s.code
         if raise { hidden = false; s.selected = 0; window.set_visible(true); window.raise(""); scene.invalidate(); dirty = true }
+        let at = s.scrolls.offset(JOBS)
+        s.scrolls.areas = []
+        if !s.settings && s.selected == 0 && s.code == "" {
+            at = s.scrolls.area(JOBS, s.room(), s.w, s.length())
+            s.asked = enough(s.shown, kept, at.y, s.scrolls.areas[0].most.y)
+        }
         if !hidden {
             // Draws only when something the window shows has changed.
             let found = false
-            let key = "${s.history}|${s.offset}|${s.revision}|"
+            let key = "${s.settings}|${s.w}|${s.h}|${s.scrolls.offset(JOBS).y}|${s.listed}|${s.shown}|"
             for row in s.rows {
                 if row.id == s.selected { found = true }
                 key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
+            }
+            if s.settings {
+                key.push("${verdict(s)}|${s.targets.gaming}|${s.targets.idle}|${s.points.len()}|")
+                if s.seen is .Some(u) { key.push("${u.own}|${u.other}|") }
             }
             if !found { s.selected = 0 }
             let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.crowded}${s.copied}"
@@ -115,16 +140,25 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
                 if tray { hidden = true; window.set_visible(false) } else { window.act(.Minimize) }
                 continue
             }
+            if event.kind == ui.engine.EV_RESIZE { s.w = event.a.to_f32() / 16.0; s.h = event.b.to_f32() / 16.0 }
             if hidden { continue }
+            if event.kind == ui.engine.EV_SCROLL && event.input(0.0, 0.0) is .Some(.Wheel { dy, .. }) {
+                let room = s.room()
+                let _ = s.scrolls.wheel(room.x, room.y, 0.0, dy)
+                continue
+            }
             dirty = true
             s.action = 0
             let _ = window.route_event_with(event, mut scene, mut s, draw, on)
             let what = s.action
-            if what == BACK { s.selected = 0; s.history = false }
-            if what == HISTORY { s.history = true; s.offset = 0; s.selected = 0 }
-            if what == OLDER && s.offset + PER_PAGE < s.events.len() { s.offset += PER_PAGE }
-            if what == NEWER && s.offset >= PER_PAGE { s.offset -= PER_PAGE }
-            if what >= DETAILS && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
+            if what == BACK { s.selected = 0; s.settings = false }
+            if what == SETTINGS { s.settings = true; s.selected = 0 }
+            if what >= GAMING {
+                let (done, targets) = board.with_mutex { mut b => (b.targets.drag(what), b.targets) }
+                s.targets = targets
+                if done { save_targets(folder, targets) }
+            }
+            if what >= DETAILS && what < SETTINGS && what - DETAILS < s.rows.len() { s.selected = s.rows[what - DETAILS].id }
             if what == PAUSE {
                 let paused = board.with_mutex { mut b => b.manual = !b.manual; b.manual }
                 record(board, folder, if paused { "Paused" } else { "Resumed" })

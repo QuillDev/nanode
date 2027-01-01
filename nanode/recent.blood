@@ -1,0 +1,126 @@
+/// What nanode did lately, for the main screen.
+namespace nanode
+
+const KEPT: u64 = 1000
+/// How many more show each time the list nears its end.
+const MORE: u64 = 30
+const LINE_H: f32 = 46.0
+const HEAD_H: f32 = 36.0
+const JOBS: str = "jobs"
+
+/// One job. `at` is the UTC time it ended, and `result` is empty while it runs.
+@derive(std.Json)
+pub struct Past { pub id: i64, pub name: str, pub tool: str, pub at: str = "", pub seconds: u64 = 0, pub result: str = "" }
+
+fn read_recent(data: Vec<u8>) -> Vec<Past> { std.json.decode_bytes<Vec<Past>>(data.view_of()) ?? [] }
+fn recent(folder: str) -> Vec<Past> needs { std.sys.Fs } { read_recent(std.sys.Fs.read(std.path.join(folder, "jobs.json")) ?? return []) }
+
+/// A job that comes back after an interruption replaces its earlier try.
+fn Board.begin(mut b: Board, id: i64, clip: str) {
+    b.recent.retain({ p => p.id != id })
+    if b.recent.len() >= KEPT { b.recent = b.recent.slice(b.recent.len() + 1 - KEPT, b.recent.len()) }
+    b.recent.push(Past { id, name: "", tool: if clip.starts_with("gpu:") { clip[4..].clone() } else { clip.clone() } })
+}
+fn Board.named(mut b: Board, id: i64, name: str) { for p in mut b.recent { if p.id == id { p.name = name.clone() } } }
+/// Says what went wrong before the job ends.
+fn Board.trouble(mut b: Board, id: i64, what: str) { for p in mut b.recent { if p.id == id { p.result = what.clone() } } }
+/// Ends a job and gives its title and the list to save.
+fn Board.end(mut b: Board, id: i64, result: str, seconds: u64, at: str) -> (str, Vec<u8>) {
+    let line = "#$id"
+    b.revision += 1
+    for p in mut b.recent {
+        if p.id != id { continue }
+        if p.result == "" { p.result = result.clone() }
+        p.seconds = seconds
+        p.at = at.clone()
+        line = "${p.title()}: ${p.result}"
+    }
+    let ended = b.recent.filter({ p => p.at != "" })
+    (line, std.bytes.of_str(std.json.encode(ended)))
+}
+
+/// What a tool is called where no better name is known.
+fn tool_name(tool: str) -> str { if tool == "av1-1080p" { "AV1 · 1080p" } else if tool.starts_with("run-") { "Programs" } else { tool.clone() } }
+fn Past.title(p: Past) -> str { if p.name == "" { "${tool_name(p.tool)} #${p.id}" } else { short_name(p.name) } }
+fn lasted(s: u64) -> str {
+    if s < 60 { return "$s s" }
+    if s < 3600 { return "${s / 60} min ${s % 60} s" }
+    "${s / 3600} h ${s % 3600 / 60} min"
+}
+
+/// Where the list of jobs goes, between the top of the window and the buttons.
+fn Screen.room(s: Screen) -> nako.ui.Spot { nako.ui.spot(0.0, 76.0, s.w, s.h - 152.0) }
+fn Screen.length(s: Screen) -> f32 {
+    let h = HEAD_H + std.num.max(s.recent.len(), 1).to_f32() * LINE_H
+    if s.rows.len() > 0 { h += HEAD_H }
+    for row in s.rows { h += row.height() }
+    h
+}
+
+/// How many ended jobs to show once the list is scrolled to `at` of `most`.
+fn enough(shown: u64, kept: u64, at: f32, most: f32) -> u64 { if shown < kept && at > most - 300.0 { shown + MORE } else { shown } }
+
+/// Running jobs, then ended ones from the newest down.
+fn jobs(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
+    let small = nako.ui.Type { size: 12.0, ink: 0x62626d }
+    let room = s.room()
+    p.block(nako.ui.spot(left + 22.0, room.y - 1.0, 350.0, 1.0), 0xdfe1e6, 0.0)
+    p.open(room)
+    let y = room.y - s.scrolls.offset(JOBS).y
+    if s.rows.len() > 0 {
+        p.write(nako.ui.spot(left + 22.0, y + 10.0, 200.0, 20.0), "Running", small)
+        y = activity(s, mut p, left, y + HEAD_H)
+    }
+    p.write(nako.ui.spot(left + 22.0, y + 10.0, 200.0, 20.0), "Recent", small)
+    y += HEAD_H
+    if s.recent.len() == 0 { p.write(nako.ui.spot(left + 22.0, y, 350.0, 24.0), "No jobs yet", nako.ui.Type { size: 14.0, ink: DARK }) }
+    for job in s.recent {
+        if y < room.y + room.h && y + LINE_H > room.y {
+            p.block(nako.ui.spot(left + 22.0, y + 7.0, 8.0, 8.0), if job.result == "Finished" { 0x047857 } else { 0xdc2626 }, 4.0)
+            p.write(nako.ui.spot(left + 39.0, y, 333.0, 22.0), p.short(job.title(), 14.0, nako.ui.SEMIBOLD, 333.0), nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
+            p.write(nako.ui.spot(left + 39.0, y + 20.0, 333.0, 18.0), "${job.result} · ${job.at} · ${lasted(job.seconds)}", small)
+        }
+        y += LINE_H
+    }
+    if s.scrolls.areas.len() > 0 { p.shade_round(s.scrolls.thumb(0, false), DARK, 0.25, 3.0) }
+}
+
+/// The newest ended jobs, newest first, up to `most` of them.
+fn Board.latest(b: Board, most: u64) -> Vec<Past> {
+    let out: Vec<Past> = []
+    let i = b.recent.len()
+    while i > 0 && out.len() < most { i -= 1; if b.recent[i].at != "" { out.push(b.recent[i].clone()) } }
+    out
+}
+
+test "scrolling near the end shows more jobs until none are left" {
+    assert enough(30, 100, 0.0, 1100.0) == 30
+    assert enough(30, 100, 900.0, 1100.0) == 60
+    assert enough(120, 100, 4000.0, 4000.0) == 120
+    let b = Board {}
+    for i in 0..40 { b.recent.push(Past { id: i.to_i64(), name: "", tool: "cycles", at: if i == 39 { "" } else { "x" } }) }
+    let top = b.latest(30)
+    assert top.len() == 30 && top[0].id == 38 && top[29].id == 9
+    assert b.latest(60).len() == 39
+}
+
+test "a job shows by name with how it ended, and a retry replaces its first try" {
+    let b = Board {}
+    b.begin(4, "gpu:run-windows")
+    b.named(4, "hanekawa-v22")
+    let _ = b.end(4, "Interrupted", 3, "2027-01-01 10:00:00")
+    b.begin(5, "gpu:run-windows")
+    b.trouble(5, "Stopped at step 1 of 9")
+    let (line, _) = b.end(5, "Finished", 75, "2027-01-01 10:01:00")
+    assert line == "Programs #5: Stopped at step 1 of 9"
+    b.begin(4, "gpu:run-windows")
+    b.named(4, "hanekawa-v22")
+    b.begin(6, "gpu:cycles")
+    let (said, saved) = b.end(4, "Finished", 9, "2027-01-01 10:02:00")
+    assert said == "hanekawa-v22: Finished"
+    let kept = read_recent(saved)
+    assert kept.len() == 2 && kept[0].id == 5 && kept[1].id == 4 && kept[1].result == "Finished"
+    for i in 0..KEPT + 10 { b.begin(100 + i.to_i64(), "gpu:cycles") }
+    assert b.recent.len() == KEPT
+    assert lasted(75) == "1 min 15 s" && lasted(3720) == "1 h 2 min"
+}

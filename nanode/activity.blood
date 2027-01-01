@@ -16,14 +16,14 @@ fn Board.rows(b: Board) -> Vec<Row> {
     let rows: Vec<Row> = []
     for job in b.jobs {
         let video = job.tool == "av1-1080p"
-        let tool = if video { "AV1 · 1080p" } else { job.tool.clone() }
+        let tool = tool_name(job.tool)
         let title = if job.name == "" { "#${job.id}   $tool" } else { short_name(job.name) }
         let sizes = if job.input == 0 { "" } else { "Input ${job.input / 1_000_000} MB" }
         if job.output > 0 { sizes.push(" · Output ${job.output / 1_000_000} MB") }
         let waiting = !job.active
         let state = match job.phase {
             .Download => if waiting { "Waiting to download" } else if b.down == "" { "Starting download" } else { b.down.clone() },
-            .Compute => if waiting { "Waiting for GPU" } else if b.crowded { "Paused while your game needs the GPU" } else if b.full { if b.line == "Running" || b.line == "Encoding…" { "Low priority while you game" } else { "Low priority · ${b.line}" } } else if !video { if b.line == "Running" { "Running $tool" } else { "Running ${b.line}" } } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
+            .Compute => if waiting { "Waiting for GPU" } else if b.turn.crowded() { "Paused while other apps need the GPU" } else if b.full { if b.line == "Running" || b.line == "Encoding…" { "Low priority while you game" } else { "Low priority · ${b.line}" } } else if !video { if b.line == "Running" { "Running" } else { "Running ${b.line}" } } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
             .Upload => if waiting { "Waiting to upload" } else if b.up == "" { "Preparing upload" } else { b.up.clone() },
         }
         let color: u32 = if waiting || b.manual { 0x71717a } else { match job.phase { .Download => 0x2563eb, .Compute => 0x9333ea, .Upload => 0x047857 } }
@@ -32,31 +32,36 @@ fn Board.rows(b: Board) -> Vec<Row> {
     rows
 }
 
-fn activity(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
-    if s.selected != 0 {
-        p.button(nako.ui.spot(left + 22.0, 20.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
-        for row in s.rows {
-            if row.id != s.selected { continue }
-            p.write(nako.ui.spot(left + 108.0, 20.0, 264.0, 32.0), "#${row.id}   ${row.tool}", nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
-            p.write(nako.ui.spot(left + 22.0, 83.0, 350.0, 36.0), row.title, nako.ui.Type { size: 22.0, ink: DARK, face: nako.ui.SEMIBOLD })
-            p.write(nako.ui.spot(left + 22.0, 132.0, 350.0, 28.0), row.state, nako.ui.Type { size: 15.0, ink: row.color, face: nako.ui.SEMIBOLD })
-            p.write(nako.ui.spot(left + 22.0, 162.0, 350.0, 26.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK })
-            p.write(nako.ui.spot(left + 22.0, 208.0, 350.0, 26.0), row.sizes, nako.ui.Type { size: 14.0, ink: DARK })
-            p.open(nako.ui.spot(left + 22.0, 246.0, 350.0, 128.0))
-            let _ = p.paragraph(left + 22.0, 246.0, 350.0, row.name, nako.ui.Type { size: 14.0, ink: 0x52525b }, 18.0)
-        }
-        return
+/// Draws one job in full.
+fn details(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
+    p.button(nako.ui.spot(left + 22.0, 20.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
+    for row in s.rows {
+        if row.id != s.selected { continue }
+        p.write(nako.ui.spot(left + 108.0, 20.0, 264.0, 32.0), "#${row.id}   ${row.tool}", nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.write(nako.ui.spot(left + 22.0, 83.0, 350.0, 36.0), row.title, nako.ui.Type { size: 22.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.write(nako.ui.spot(left + 22.0, 132.0, 350.0, 28.0), row.state, nako.ui.Type { size: 15.0, ink: row.color, face: nako.ui.SEMIBOLD })
+        p.write(nako.ui.spot(left + 22.0, 162.0, 350.0, 26.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK })
+        p.write(nako.ui.spot(left + 22.0, 208.0, 350.0, 26.0), row.sizes, nako.ui.Type { size: 14.0, ink: DARK })
+        p.open(nako.ui.spot(left + 22.0, 246.0, 350.0, 128.0))
+        let _ = p.paragraph(left + 22.0, 246.0, 350.0, row.name, nako.ui.Type { size: 14.0, ink: 0x52525b }, 18.0)
     }
+}
+fn Row.height(r: Row) -> f32 { if r.extra == "" { 72.0 } else { 94.0 } }
+
+/// Draws the jobs under way from `top` down, and gives where they end.
+fn activity(s: Screen, mut p: nako.ui.Paper<u64>, left: f32, top: f32) -> f32 {
+    let y = top
     for i in 0..s.rows.len() {
         let row = s.rows[i]
-        let y: f32 = 4.0 + 126.0 * i.to_f32()
-        if i > 0 { p.block(nako.ui.spot(left + 22.0, y, 350.0, 1.0), 0xcbd0d9, 0.0) }
-        p.write(nako.ui.spot(left + 22.0, y + 20.0, 263.0, 28.0), row.title, nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD })
-        p.button(nako.ui.spot(left + 294.0, y + 20.0, 78.0, 30.0), nako.ui.Button { label: "Details", size: 13.0, kind: .Quiet }, DETAILS + i)
-        p.block(nako.ui.spot(left + 22.0, y + 60.0, 8.0, 8.0), row.color, 4.0)
-        p.write(nako.ui.spot(left + 39.0, y + 52.0, 333.0, 24.0), row.state, nako.ui.Type { size: 14.0, ink: DARK })
-        if row.extra != "" { p.write(nako.ui.spot(left + 39.0, y + 76.0, 333.0, 24.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK }) }
+        if i > 0 { p.block(nako.ui.spot(left + 22.0, y, 350.0, 1.0), 0xdfe1e6, 0.0) }
+        p.write(nako.ui.spot(left + 22.0, y + 10.0, 263.0, 26.0), p.short(row.title, 16.0, nako.ui.SEMIBOLD, 263.0), nako.ui.Type { size: 16.0, ink: DARK, face: nako.ui.SEMIBOLD })
+        p.button(nako.ui.spot(left + 294.0, y + 12.0, 78.0, 30.0), nako.ui.Button { label: "Details", size: 13.0, kind: .Quiet }, DETAILS + i)
+        p.block(nako.ui.spot(left + 22.0, y + 45.0, 8.0, 8.0), row.color, 4.0)
+        p.write(nako.ui.spot(left + 39.0, y + 37.0, 250.0, 24.0), row.state, nako.ui.Type { size: 14.0, ink: DARK })
+        if row.extra != "" { p.write(nako.ui.spot(left + 39.0, y + 59.0, 333.0, 22.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK }) }
+        y += row.height()
     }
+    y
 }
 
 test "activity shows each episode's work and keeps simultaneous GPU and upload progress together" {
@@ -71,8 +76,8 @@ test "activity shows each episode's work and keeps simultaneous GPU and upload p
     assert rows[2].state == "Downloading 70% · 30 MB/s" && rows[2].extra == ""
     b.full = true
     assert b.rows()[0].state == "Low priority · 39% · 123 fps · 1:42 left"
-    b.crowded = true
-    assert b.rows()[0].state == "Paused while your game needs the GPU" && b.rows()[2].state == rows[2].state
+    b.turn = Turn { hold: true, why: .Some(.Others) }
+    assert b.rows()[0].state == "Paused while other apps need the GPU" && b.rows()[2].state == rows[2].state
     let old = std.json.decode_bytes<Source>(b"{\"size\":99,\"tag\":\"old\"}")?
     assert old.name is .None
 }
