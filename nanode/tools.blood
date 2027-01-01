@@ -7,7 +7,7 @@ struct Tool { name: str, sha256: str }
 struct Catalog { format: str, generation: u64, tools: Vec<Tool> }
 
 fn custom(name: str) -> bool {
-    if name == "cycles" || name == "cycles-bake" || name == "av1-1080p" || name.len() == 0 || name.len() > 40 { return false }
+    if name == "cycles" || name == "cycles-bake" || name == "av1-1080p" || name.starts_with(RUN) || name.len() == 0 || name.len() > 40 { return false }
     for c in std.bytes.of_str(name) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
     if name == "con" || name == "nul" || name == "aux" || name == "prn" { return false }
     !(name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.byte(3) >= '0' && name.byte(3) <= '9')

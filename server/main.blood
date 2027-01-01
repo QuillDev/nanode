@@ -1,7 +1,7 @@
 /// `serve` runs the website. The other commands work on the same queue while it runs.
 namespace server
 
-const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke [ID] | add CLIP [--frame N] | cue CLIP | gpu TOOL INPUT | get ID"
+const USAGE: str = "Usage: nanode serve [PORT] | setup | status | approve ID | revoke [ID] | add CLIP [--frame N] | cue CLIP | gpu TOOL INPUT | get ID | run FOLDER | run-key | cancel ID"
 struct Stop { why: str }
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
@@ -88,6 +88,15 @@ fn run(args: Vec<str>) needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, s
         let info = std.sys.Fs.stat(path)?
         if info.kind != .File || info.len == 0 || info.len > queue.MAX_FILE { fail Stop { why: "Expected a nonempty file up to 64 GiB" } }
         return say("${queue.submit(tool, path)?}")
+    }
+    if command == "run" && n == 2 {
+        if !run_folder(args[1])? { fail Stop { why: "The run failed" } }
+        return
+    }
+    if command == "run-key" && n == 1 { return say(std.enc.hex_32(std.crypto.ed25519_public(run_key()?))) }
+    if command == "cancel" && n == 2 {
+        if !queue.cancel(std.num.parse_i64(args[1]) ?? fail Stop { why: USAGE })? { fail Stop { why: "That job isn't waiting or running" } }
+        return
     }
     if command == "get" && n == 2 {
         let id = std.num.parse_i64(args[1]) ?? fail Stop { why: USAGE }

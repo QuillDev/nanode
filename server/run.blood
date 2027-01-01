@@ -1,0 +1,75 @@
+/// Sends a folder of programs to a paired computer and brings back what it made.
+namespace server
+
+const SIGNED: str = "nanode-run-v1\n"
+const RUN_KEY: str = "worker-state/run.key"
+
+@derive(std.Json)
+struct Plan { on: str, steps: Vec<Step>, minutes: u64 = 10 }
+@derive(std.Json)
+struct Step { run: Vec<str>, copy: Vec<str> = [] }
+@derive(std.Json)
+struct Outcome { ok: bool, steps: u64, total: u64 }
+
+/// The queue's signing key, made the first time.
+fn run_key() -> [u8; 32] needs { std.sys.Fs, std.sys.Random } fails { Stop, std.sys.IoError, std.Malformed, std.os.Errno } {
+    if !std.sys.Fs.exists(RUN_KEY)? { std.sys.write_text(RUN_KEY, std.enc.hex_32(std.crypto.ed25519_keygen()?))? }
+    let key: [u8; 32] = [0; 32]
+    if (std.enc.hex_decode(std.sys.Fs.read_text(RUN_KEY)?.trim(), mut key) ?? 0) != 32 { fail Stop { why: "$RUN_KEY is damaged" } }
+    key
+}
+
+fn tar(args: Vec<str>) needs { std.sys.Process } fails { Stop } {
+    let cmd = std.sys.command("tar")
+    cmd.args = args.clone()
+    let _ = std.sys.Process.run(cmd) ?? fail Stop { why: "tar couldn't pack or unpack the folder" }
+}
+
+/// Adds a signature over everything already in the file.
+fn seal(path: str, key: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let hash = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < size {
+        let n = if size - at < 4_194_304 { size - at } else { 4_194_304 }
+        hash.update(std.sys.Fs.read_exact_at(fd, at, n)?.view_of())
+        at += n
+    }
+    let message = std.bytes.of_str("$SIGNED${std.enc.hex_32(hash.finish())}")
+    let _ = std.sys.Fs.write_at(fd, size, std.crypto.ed25519_sign_bytes(key, message.view_of()))?
+}
+
+/// Blocks until the folder has run. True when every step worked.
+fn run_folder(given: str) -> bool needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, std.os.Errno, std.sys.IoError, std.Malformed } {
+    let folder = std.sys.Fs.resolve(given)?
+    let plan = std.json.decode<Plan>(std.sys.Fs.read_text(std.path.join(folder, "nanode.json"))?) ?? fail Stop { why: "nanode.json needs \"on\" and \"steps\"" }
+    if plan.on != "windows" && plan.on != "mac" { fail Stop { why: "\"on\" is windows or mac" } }
+    if plan.steps.len() == 0 { fail Stop { why: "nanode.json has no steps" } }
+    let key = run_key()?
+    let name = std.path.file_name(folder) ?? "folder"
+    let box = "worker-state/run-${std.enc.hex_32(std.crypto.sha256(std.sys.Random.bytes(16)?.view_of()))[0..16]}"
+    std.sys.Fs.create_dir_mode(box, 0o700)?
+    defer std.sys.Fs.remove_tree(box) ?? ()
+    let pack = std.path.join(std.sys.Fs.resolve(box)?, name)
+    // Zstandard's long window sends repeated assets once. The tar on a Mac can't read it.
+    tar(["-C", folder.clone(), "--exclude=./out", "--exclude=./nanode.log", "--exclude=./result.json", "-I", if plan.on == "windows" { "zstd -3 -T4 --long=27" } else { "gzip -2" }, "-cf", pack.clone(), "."])?
+    seal(pack, key)?
+    let id = queue.submit("run-${plan.on}", pack)?
+    std.sys.Stdio.eprintln("#$id ${std.sys.Fs.stat(pack)?.len / 1_000_000} MB, ${plan.steps.len()} steps")
+    let last = ""
+    loop {
+        let now = queue.standing(id)?
+        if now != last { std.sys.Stdio.eprintln(now); last = now.clone() }
+        if now == "failed" { fail Stop { why: "The computer couldn't run it, or it was canceled" } }
+        if now == "done" { break }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    let made = queue.output(id)
+    defer std.sys.Fs.remove(made) ?? ()
+    tar(["-xf", made.clone(), "-C", folder.clone()])?
+    let outcome = std.json.decode<Outcome>(std.sys.Fs.read_text(std.path.join(folder, "result.json"))?) ?? fail Stop { why: "The computer sent back no result" }
+    if !outcome.ok { std.sys.Stdio.eprintln("Stopped at step ${outcome.steps + 1} of ${outcome.total}. See nanode.log") }
+    outcome.ok
+}

@@ -21,7 +21,7 @@ pub fn main() needs { std.sys.Host } {
                 let worker = fork { work(origin, folder, board, true) }
                 let second = fork { work(origin, folder, board, false) }
                 let third = fork { work(origin, folder, board, false) }
-                let tray = fork { run_tray(folder, board) }
+                let tray = fork { run_tray(board) }
                 if !show(folder, board) {
                     nako.desktop.alert("nanode", "nanode couldn't open its window. Open it again, and restart Windows if that doesn't help.")
                 }

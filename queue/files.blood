@@ -19,6 +19,13 @@ pub fn submit(tool: str, path: str) -> i64 needs { sql.Db } fails { sql.Error } 
     }?
 }
 
+/// Where a job stands: queued, running, done or failed.
+pub fn standing(id: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT status FROM jobs WHERE id = $id".scalar<str>()? }
+/// Stops a job that hasn't finished. Its computer finds out at the next beat.
+pub fn cancel(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx => tx.exec(sql"UPDATE jobs SET status = 'failed', lease = NULL WHERE id = $id AND status IN ('queued', 'running')")? > 0 }?
+}
+
 pub fn completed(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM jobs WHERE id = $id AND clip LIKE 'gpu:%' AND status = 'done'".scalar<i64>()? == 1
 }
