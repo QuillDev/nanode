@@ -1,0 +1,98 @@
+/// Running a folder of programs the queue's owner signed.
+namespace nanode
+
+const RUN: str = "run-"
+/// What the signature covers, before the hash of everything ahead of it.
+const SIGNED: str = "nanode-run-v1\n"
+const MOST_STEPS: u64 = 10_000
+
+/// `nanode.json` in the folder.
+@derive(std.Json)
+struct Plan { steps: Vec<Step>, minutes: u64 = 10 }
+/// Optionally copies one file over another, then runs a program with its arguments. No command line is involved.
+@derive(std.Json)
+struct Step { run: Vec<str>, copy: Vec<str> = [] }
+@derive(std.Json)
+struct Outcome { ok: bool, steps: u64, total: u64 }
+
+/// The kind of folder this computer runs.
+fn runs() -> str { if std.os.target() is .Windows { "run-windows" } else { "run-mac" } }
+
+fn Plan.valid(p: Plan) -> bool {
+    if p.steps.len() == 0 || p.steps.len() > MOST_STEPS || p.minutes == 0 || p.minutes > 720 { return false }
+    for s in p.steps { if s.run.len() == 0 || s.run[0] == "" || (s.copy.len() != 0 && s.copy.len() != 2) { return false } }
+    true
+}
+
+/// A program in the folder, or one named by its full path.
+fn program(folder: str, name: str) -> str {
+    if name.starts_with("/") || (name.len() > 2 && name.byte(1) == ':') { name.clone() } else { std.path.join(folder, name) }
+}
+
+/// Checks the signature at the end of the file and takes it off.
+fn unseal(path: str, key: [u8; 32]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size <= 64 { return false }
+    let end = size - 64
+    let hash = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < end {
+        let n = if end - at < BLOCK { end - at } else { BLOCK }
+        hash.update(std.sys.Fs.read_exact_at(fd, at, n)?.view_of())
+        at += n
+    }
+    let message = std.bytes.of_str("$SIGNED${std.enc.hex_32(hash.finish())}")
+    if !(std.crypto.ed25519_verify_bytes(key, message.view_of(), std.sys.Fs.read_exact_at(fd, end, 64)?.view_of()) is .Valid) { return false }
+    std.sys.Fs.truncate(fd, end)?
+    true
+}
+
+fn Worker.tar(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, args: Vec<str>) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
+    let exe = if std.os.target() is .Windows { r"C:\Windows\System32\tar.exe" } else { "/usr/bin/tar" }
+    let child = nako.platform.Child.start(exe, args) ?? fail Trouble.Drawing
+    if !w.finish(board, job, move child, 0)? { fail Trouble.Drawing }
+}
+
+/// Unpacks a signed folder, runs its steps in order, and packs what they left in `out` with the log. A failed step ends the run but still returns the log.
+fn Worker.run_folder(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble, std.sys.IoError } {
+    let key = pinned(std.sys.Fs.read_text(std.path.join(std.path.join(w.folder, "tools"), "runner.hex")) ?? fail Trouble.Drawing) ?? fail Trouble.Drawing
+    let folder = "$input-folder"
+    if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
+    if !unseal(input, key)? { record(board, w.folder, "#${job.id}  refused, not signed by your queue"); fail Trouble.Drawing }
+    std.sys.Fs.make_dir_all(folder)?
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    w.ready(board, job.lease)?
+    w.tar(board, job, ["-xf", input.clone(), "-C", folder.clone()])?
+    let plan = std.json.decode<Plan>(std.sys.Fs.read_text(std.path.join(folder, "nanode.json")) ?? fail Trouble.Drawing) ?? fail Trouble.Drawing
+    if !plan.valid() { fail Trouble.Drawing }
+    std.sys.Fs.make_dir_all(std.path.join(folder, "out"))?
+    let log = std.path.join(folder, "nanode.log")
+    std.sys.Fs.write(log, [])?
+    let done: u64 = 0
+    for step in plan.steps {
+        let line = "${done + 1} of ${plan.steps.len()}"
+        board.with_mutex { mut b => b.line = line.clone() }
+        w.ready(board, job.lease)?
+        if step.copy.len() == 2 {
+            let copied = try std.sys.Fs.copy_file(std.path.join(folder, step.copy[0]), std.path.join(folder, step.copy[1]))
+            if copied is .Err(_) { break }
+        }
+        let child = nako.platform.Child.start(program(folder, step.run[0]), step.run.slice(1, step.run.len()), folder, log) ?? break
+        if !w.finish(board, job, move child, plan.minutes * 60)? { break }
+        done += 1
+    }
+    let outcome = Outcome { ok: done == plan.steps.len(), steps: done, total: plan.steps.len() }
+    std.sys.Fs.write_atomic(std.path.join(folder, "result.json"), std.bytes.of_str(std.json.encode(outcome)))?
+    if !outcome.ok { record(board, w.folder, "#${job.id}  stopped at step ${done + 1} of ${outcome.total}") }
+    w.tar(board, job, ["-cf", output.clone(), "-C", folder.clone(), "result.json", "nanode.log", "out"])?
+}
+
+test "a plan needs real steps, and a program is found in its folder unless named in full" {
+    let plan = std.json.decode<Plan>("{\"steps\":[{\"run\":[\"shot.exe\",\"--shot\"],\"copy\":[\"a.json\",\"game/project.json\"]},{\"run\":[\"C:\\\\Windows\\\\x.exe\"]}]}")?
+    assert plan.valid() && plan.minutes == 10 && plan.steps[1].copy.len() == 0
+    assert program("/jobs/1", plan.steps[0].run[0]) == std.path.join("/jobs/1", "shot.exe")
+    assert program("/jobs/1", plan.steps[1].run[0]) == r"C:\Windows\x.exe"
+    for bad in ["{\"steps\":[]}", "{\"steps\":[{\"run\":[]}]}", "{\"steps\":[{\"run\":[\"a\"],\"copy\":[\"b\"]}]}"] { assert !std.json.decode<Plan>(bad)?.valid() }
+}

@@ -79,7 +79,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             s.code = b.code.clone()
             s.busy = b.busy || b.jobs.len() > 0
             s.rows = b.rows()
-            if s.history && s.revision != b.revision { s.events = b.events.clone(); s.revision = b.revision }
+            if s.history && s.revision != b.revision { s.events = b.events.map({ e => Event { time: local_time(e.time), text: e.text.clone() } }); s.revision = b.revision }
             s.manual = b.manual
             s.full = b.full && b.busy
             s.crowded = b.crowded && b.busy

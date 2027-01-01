@@ -6,6 +6,7 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     let root = std.path.join(folder, "tools")
     if std.sys.Fs.exists(std.path.join(root, "ffmpeg.exe")) ?? false { tools.push("gpu:av1-1080p,") }
     if std.sys.Fs.exists(std.path.join(root, r"blender\blender.exe")) ?? false { tools.push("gpu:cycles,gpu:cycles-bake,") }
+    if std.sys.Fs.exists(std.path.join(root, "runner.hex")) ?? false { tools.push("gpu:${runs()},") }
     let entries = std.sys.Fs.list(std.path.join(root, "custom")) ?? return tools
     for e in entries {
         if e.kind != .File || !e.name.ends_with(suffix()) { continue }
@@ -37,22 +38,26 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     if av1 { std.sys.Fs.remove(progress) ?? () }
     let meter = Meter { total: if av1 { movie_length(input) ?? 0 } else { 0 }, start: seconds() }
     let child = nako.platform.Child.start(exe, args) ?? fail Trouble.Drawing
+    if !w.finish(board, job, move child, 0, if av1 { progress } else { "" }, meter)? { fail Trouble.Drawing }
+}
+
+/// Waits for a program, sharing the computer and keeping the lease. False when it failed or ran longer than `limit` seconds, not counting pauses.
+fn Worker.finish(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, move child: nako.platform.Child, limit: u64, progress: str = "", move meter: Meter = Meter { total: 0, start: 0 }) -> bool needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
     defer nako.platform.Child.close(move child)
+    if meter.start == 0 { meter.start = seconds() }
     let low = false
     loop {
         let full = board.with_mutex { mut b => b.full }
         // Windows refuses until the tool starts using the card, so keep asking.
         if low != full && child.yield_to_others(full) { low = full }
         let ended = child.wait(250) ?? fail Trouble.Drawing
-        if ended is .Some(success) {
-            if !success { fail Trouble.Drawing }
-            return
-        }
-        if av1 { meter.update(board, progress) }
+        if ended is .Some(success) { return success }
+        if progress != "" { meter.update(board, progress) }
         let since = seconds()
         let paused = stopped(board) != ""
         w.await_ready(board, job.lease, false, { stop => child.pause(stop) })?
         if paused { meter.paused += seconds() - since }
+        if limit > 0 && seconds() - meter.start - meter.paused > limit { return false }
     }
 }
 
@@ -89,7 +94,10 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
         let early = fork {
             if stream { uploader.upload_growing(board, job, output) } else { [] }
         }
-        let error: Option<Trouble> = try { w.run_tool(board, job, input, output)?; .None } catch { e => .Some(e) }
+        let error: Option<Trouble> = try {
+            if job.clip == "gpu:${runs()}" { w.run_folder(board, job, input, output)? } else { w.run_tool(board, job, input, output)? }
+            .None
+        } catch { std.sys.IoError { .. } => .Some(Trouble.Drawing), e => .Some(e) }
         board.with_mutex { mut b =>
             b.busy = false
             let _ = b.claim(job.id, .Upload)

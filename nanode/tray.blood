@@ -4,7 +4,7 @@ namespace nanode
 const CLASS: str = "nanodeTray"
 
 /// Keeps the icon up and watches the screen until the app quits.
-fn run_tray(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { nako.platform.Screen, nako.platform.Nvml, nako.platform.WinTray, nako.platform.Win, std.sys.Clock, std.sys.Fs } {
+fn run_tray(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { nako.platform.Screen, nako.platform.Nvml, nako.platform.WinTray, nako.platform.Win, std.sys.Clock } {
     if !(std.os.target() is .Windows) { return }
     let menu = nako.platform.TrayMenu { id: CLASS, title: "nanode", rows: ["Open nanode", "Quit"] }
     let tray = nako.platform.WindowsTray.open(move menu, 1)
@@ -24,14 +24,11 @@ fn run_tray(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) needs { 
             let full = nako.platform.fullscreen()
             let ms = now / 1_000_000
             turn = turn.step(full, ms, if full && turn.due(ms) { nako.platform.graphics_load() } else { .None })
-            let changed = board.with_mutex { mut b =>
-                let notify = b.busy && !b.manual && b.crowded != turn.crowded
+            board.with_mutex { mut b =>
                 b.full = full
                 b.hold = turn.hold
                 b.crowded = turn.crowded
-                notify
             }
-            if changed { record(board, folder, if turn.crowded { "GPU paused for your game" } else if full { "GPU running at low priority" } else { "GPU resumed" }) }
         }
     }
     nako.platform.WindowsTray.close(move tray)

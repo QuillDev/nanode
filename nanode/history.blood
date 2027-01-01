@@ -24,6 +24,14 @@ fn record(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, text: str)
     let at = std.sys.Clock.wall()
     board.with_mutex { mut b => std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), b.log(at, text)) ?? () }
 }
+/// The saved UTC time as this computer's clock shows it.
+fn local_time(saved: str) -> str needs { std.sys.Clock } {
+    let at = std.time.parse_rfc3339("${saved.replace(" ", "T")}Z") ?? return saved.clone()
+    let t = std.time.local(at) ?? return saved.clone()
+    let hour = t.time.hour.to_u64()
+    let half = if hour < 12 { "AM" } else { "PM" }
+    "${std.time.format_civil(t, "%b")} ${t.date.day.to_u64()}, ${if hour % 12 == 0 { 12 } else { hour % 12 }}:${std.time.format_civil(t, "%M")} $half"
+}
 fn timeline(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
     p.button(nako.ui.spot(left + 22.0, 16.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
     p.write(nako.ui.spot(left + 114.0, 16.0, 166.0, 32.0), "History", nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
@@ -33,7 +41,7 @@ fn timeline(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
         let e = s.events[s.events.len() - 1 - s.offset - i]
         let y: f32 = 62.0 + 58.0 * i.to_f32()
         p.write(nako.ui.spot(left + 22.0, y, 350.0, 24.0), e.text, nako.ui.Type { size: 15.0, ink: DARK, face: nako.ui.SEMIBOLD })
-        p.write(nako.ui.spot(left + 22.0, y + 24.0, 350.0, 19.0), "${e.time} UTC", nako.ui.Type { size: 12.0, ink: 0x62626d })
+        p.write(nako.ui.spot(left + 22.0, y + 24.0, 350.0, 19.0), e.time, nako.ui.Type { size: 12.0, ink: 0x62626d })
     }
     if s.offset > 0 { p.button(nako.ui.spot(left + 22.0, 356.0, 86.0, 32.0), nako.ui.Button { label: "Newer", size: 14.0, kind: .Quiet }, NEWER) }
     if s.offset + PER_PAGE < s.events.len() { p.button(nako.ui.spot(left + 286.0, 356.0, 86.0, 32.0), nako.ui.Button { label: "Older", size: 14.0, kind: .Quiet }, OLDER) }

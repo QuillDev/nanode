@@ -59,13 +59,25 @@ On the paired PC, put a CUDA and NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\
 
 To offer another operation, install a trusted standalone `tools\custom\name.exe` on the PC. Use 1 to 40 lowercase letters, digits or hyphens. It receives just two local paths (input, output), must write one nonempty file and exit zero. It runs as the signed-in user, not in a sandbox. Never install a shell or interpreter as a tool. Unavailable operations wait in the queue.
 
+## Run a folder
+
+`target/nanode run /path/folder` sends a folder of programs to a paired computer, runs them there and waits. It works alongside every other job, so it shows in the window and follows Pause and full screen. The folder needs a `nanode.json`:
+
+```json
+{"on": "windows", "steps": [{"copy": ["a.json", "game/project.json"], "run": ["shot.exe", "--shot", "game", "out/a.png"]}]}
+```
+
+`on` is `windows` or `mac`. Any paired computer of that kind that holds your key can take the job. Steps run in order inside the folder, without a shell, and each may copy one file first. Write results to `out`. They come back into the same folder with `nanode.log` and `result.json`, and the command fails if a step did. A step is stopped after `minutes` of running, 10 unless you say otherwise. `cancel ID` stops a job that is waiting or running.
+
+These folders can hold any program, so each one is signed on the queue host and a computer refuses them until you trust that key. Print it with `target/nanode run-key` and save it on the computer as `tools/runner.hex` in nanode's folder. Delete that file to stop taking them. The private key is `worker-state/run.key`. Anyone who can read it can run programs on those computers.
+
 ## Optional signed tool updates
 
 Updates are off until you pin the publisher's raw Ed25519 public key (64 hex digits) in `%LOCALAPPDATA%\nanode\tools\publisher.hex` locally. Keep the private key offline, never on the queue. Only sign reviewed Windows x64 standalone tools (64 MiB each, up to 32). Manual installs win. FFmpeg and Blender use their existing manual layouts.
 
 Publish `tools/<lowercase-sha256>.exe` on the queue host. For each release, sign the exact bytes of the complete JSON catalog with a higher generation, e.g. `{"format":"nanode-windows-x64-v1","generation":1,"tools":[{"name":"avatar","sha256":"<lowercase-sha256>"}]}`. Prefix those bytes with the 64-byte signature (`openssl pkeyutl -sign -rawin -inkey offline.pem -in catalog.json -out signature`, then `cat signature catalog.json > catalog`). Publish the combined file as `tools/catalog` last. Never reuse a generation. An empty tools array removes managed capabilities.
 
-The paired worker checks between jobs about every five minutes. It activates a catalog only after verifying all downloads and checks the local executable against the signed hash before launch. A failed update leaves the previous release active. Job data cannot supply an executable, URL or command line.
+The paired worker checks between jobs about every five minutes. It activates a catalog only after verifying all downloads and checks the local executable against the signed hash before launch. A failed update leaves the previous release active. Other than a signed folder, job data cannot supply an executable, URL or command line.
 
 ## Test
 
