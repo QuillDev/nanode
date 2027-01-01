@@ -1,15 +1,20 @@
 /// Fixed Blender operations. Neither the command nor the Python comes from the queue.
 namespace nanode
 
-const OPTIX: str = """
+/// Blender's name for the graphics card's ray tracing here.
+fn device() -> str { if std.os.target() is .Windows { "OPTIX" } else { "METAL" } }
+fn blender(tools: str) -> str { std.path.join(std.path.join(tools, "blender"), if std.os.target() is .Windows { "blender.exe" } else { "Blender.app/Contents/MacOS/Blender" }) }
+
+/// Runs after `kind` is set to the device.
+const SETUP: str = """
 import bpy, sys
 p = bpy.context.preferences.addons['cycles'].preferences
-p.compute_device_type = 'OPTIX'
+p.compute_device_type = kind
 p.refresh_devices()
-if not any(d.type == 'OPTIX' for d in p.devices):
-    raise RuntimeError('OptiX device required')
+if not any(d.type == kind for d in p.devices):
+    raise RuntimeError(kind + ' device required')
 for d in p.devices:
-    d.use = d.type == 'OPTIX'
+    d.use = d.type == kind
 s = bpy.context.scene
 s.cycles.device = 'GPU'
 s.render.use_compositing = False
