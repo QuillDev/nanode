@@ -38,7 +38,11 @@ fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
     let meter = Meter { total: if av1 { movie_length(input) ?? 0 } else { 0 }, start: seconds() }
     let child = nako.platform.Child.start(exe, args) ?? fail Trouble.Drawing
     defer nako.platform.Child.close(move child)
+    let low = false
     loop {
+        let full = board.with_mutex { mut b => b.full }
+        // Windows refuses until the tool starts using the card, so keep asking.
+        if low != full && child.yield_to_others(full) { low = full }
         let ended = child.wait(250) ?? fail Trouble.Drawing
         if ended is .Some(success) {
             if !success { fail Trouble.Drawing }

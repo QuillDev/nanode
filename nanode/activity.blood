@@ -23,7 +23,7 @@ fn Board.rows(b: Board) -> Vec<Row> {
         let waiting = !job.active
         let state = match job.phase {
             .Download => if waiting { "Waiting to download" } else if b.down == "" { "Starting download" } else { b.down.clone() },
-            .Compute => if waiting { "Waiting for GPU" } else if b.full { "GPU paused for full screen" } else if !video { "Running $tool" } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
+            .Compute => if waiting { "Waiting for GPU" } else if b.crowded { "Paused while your game needs the GPU" } else if b.full { if b.line == "Running" || b.line == "Encoding…" { "Low priority while you game" } else { "Low priority · ${b.line}" } } else if !video { "Running $tool" } else if b.line == "Running" || b.line == "Encoding…" { "Encoding…" } else { "Encoding ${b.line}" },
             .Upload => if waiting { "Waiting to upload" } else if b.up == "" { "Preparing upload" } else { b.up.clone() },
         }
         let color: u32 = if waiting || b.manual { 0x71717a } else { match job.phase { .Download => 0x2563eb, .Compute => 0x9333ea, .Upload => 0x047857 } }
@@ -70,7 +70,9 @@ test "activity shows each episode's work and keeps simultaneous GPU and upload p
     assert rows[0].extra == "Uploading 86 MB · 4 MB/s" && rows[1].state == "Waiting for GPU"
     assert rows[2].state == "Downloading 70% · 30 MB/s" && rows[2].extra == ""
     b.full = true
-    assert b.rows()[0].state == "GPU paused for full screen" && b.rows()[2].state == rows[2].state
+    assert b.rows()[0].state == "Low priority · 39% · 123 fps · 1:42 left"
+    b.crowded = true
+    assert b.rows()[0].state == "Paused while your game needs the GPU" && b.rows()[2].state == rows[2].state
     let old = std.json.decode_bytes<Source>(b"{\"size\":99,\"tag\":\"old\"}")?
     assert old.name is .None
 }

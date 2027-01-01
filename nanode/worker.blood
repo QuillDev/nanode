@@ -8,7 +8,7 @@ const LEASE: u64 = 80
 
 /// What the worker and the window tell each other.
 pub struct Board {
-    pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
+    pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub hold: bool = false, pub crowded: bool = false, pub quit: bool = false,
     pub title: str = "Connecting…", pub line: str = "", pub code: str = "",
     pub down: str = "", pub up: str = "", pub jobs: Vec<Slot> = [],
     pub busy: bool = false, pub paired: bool = false, events: Vec<Event> = [], revision: u64 = 1,
@@ -62,7 +62,7 @@ fn Worker.ask(mut w: Worker, method: http.Method, path: str, lease: str = "", mo
 }
 
 fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>, network: bool = false) -> str {
-    board.with_mutex { mut b => if b.manual { "paused" } else if b.full && !network { "fullscreen" } else { "" } }
+    board.with_mutex { mut b => if b.manual { "paused" } else if b.hold && !network { if b.crowded { "fullscreen" } else { "busy" } } else { "" } }
 }
 fn quitting(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool { board.with_mutex { mut b => b.quit } }
 

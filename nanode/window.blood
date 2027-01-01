@@ -8,7 +8,7 @@ const DARK: u32 = 0x18181b
 const PAUSE: u64 = 100
 const COPY: u64 = 101
 
-struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool }
+struct Screen { text: ui.TextSizes, face: Option<nako.ui.Image> = .None, action: u64 = 0, rows: Vec<Row> = [], selected: i64 = 0, title: str, line: str, code: str, busy: bool, manual: bool, full: bool, crowded: bool, history: bool = false, revision: u64 = 0, events: Vec<Event> = [], offset: u64 = 0, copied: bool }
 
 fn draw(s: Screen, mut v: ui.View<u64>) {
     let left = (v.width() - WIDTH) / 2.0
@@ -16,8 +16,8 @@ fn draw(s: Screen, mut v: ui.View<u64>) {
     let p = nako.ui.Paper<u64> { text: s.text.clone(), theme: nako.ui.Theme { paper: PAGE, accent: if s.manual { 0xdb2777 } else { DARK }, fill: 0x3f3f46, ink: 0xffffff } }
     p.open(area)
     p.block(area, PAGE, 0.0)
-    let title = if s.manual { "Paused" } else if s.full { "GPU paused" } else { s.title }
-    let line = if s.manual { "Resume to continue processing jobs." } else if s.full { "Resumes when you leave full screen." } else { s.line }
+    let title = if s.manual { "Paused" } else if s.crowded { "GPU paused" } else { s.title }
+    let line = if s.manual { "Resume to continue processing jobs." } else if s.crowded { "Resumes when your game needs the GPU less." } else if s.full { "Running at low priority while you game." } else { s.line }
     if s.history { timeline(s, mut p, left) }
     else if s.rows.len() > 0 {
         activity(s, mut p, left)
@@ -61,7 +61,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
     let scene = ui.Scene.open<u64>(256, WIDTH, HEIGHT)
     defer scene.close()
     let events: Vec<ui.engine.HostEvent> = Vec.filled(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
-    let s = Screen { text: nako.desktop.text_sizes(), title: "", line: "", code: "", busy: false, manual: false, full: false, copied: false }
+    let s = Screen { text: nako.desktop.text_sizes(), title: "", line: "", code: "", busy: false, manual: false, full: false, crowded: false, copied: false }
     let art: Option<image.Image> = try image.decode(nako.platform.built_in("GRAPH") ?? [], image.Caps {})
     if art is .Some(pic) {
         let id = window.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
@@ -82,6 +82,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
             if s.history && s.revision != b.revision { s.events = b.events.clone(); s.revision = b.revision }
             s.manual = b.manual
             s.full = b.full && b.busy
+            s.crowded = b.crowded && b.busy
             let raised = b.raise
             b.raise = false
             (b.quit, raised, b.tray)
@@ -98,7 +99,7 @@ fn show(folder: str, board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool need
                 key.push("${row.id}|${row.title}|${row.state}|${row.extra}|${row.sizes}|")
             }
             if !found { s.selected = 0 }
-            let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.copied}"
+            let now = "$key|${s.selected}|${s.title}|${s.line}|${s.code}|${s.busy}${s.manual}${s.full}${s.crowded}${s.copied}"
             if now != shown { scene.invalidate(); shown = now; dirty = true }
             if dirty || scene.wants_frame_now() || window.has_pending_submit() {
                 dirty = false

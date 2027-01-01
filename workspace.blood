@@ -2,7 +2,7 @@
 Workspace {
     members: [
         "stage", "pairing", "live", "queue", "server", "nanode", "native/platform",
-        "native/window/input", "native/window/win32",
+        "native/platform/window/*",
         "native/desktop", "native/window/host", "native/ui/kit/*", "native/ui/ui",
         "native/renderer/gfx", "native/renderer/paint", "native/renderer/recovery", "native/renderer/vulkan",
     ]
