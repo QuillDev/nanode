@@ -24,6 +24,17 @@ fn record(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, text: str)
     let at = std.sys.Clock.wall()
     board.with_mutex { mut b => std.sys.Fs.write_atomic(std.path.join(folder, "history.json"), b.log(at, text)) ?? () }
 }
+/// Puts an ended job in the recent list and the history.
+fn ended(board: std.sync.Shared<std.sync.Mutex<Board>>, folder: str, id: i64, result: str, start: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let at = std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone().replace("T", " ")
+    let took = seconds() - start
+    let line = board.with_mutex { mut b =>
+        let (line, list) = b.end(id, result, took, at)
+        std.sys.Fs.write_atomic(std.path.join(folder, "jobs.json"), list) ?? ()
+        line
+    }
+    record(board, folder, line)
+}
 /// The saved UTC time as this computer's clock shows it.
 fn local_time(saved: str) -> str needs { std.sys.Clock } {
     let at = std.time.parse_rfc3339("${saved.replace(" ", "T")}Z") ?? return saved.clone()

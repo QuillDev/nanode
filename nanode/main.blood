@@ -14,7 +14,7 @@ pub fn main() needs { std.sys.Host } {
         if std.os.target() is .Windows && nako.platform.activate_tray(CLASS) { return }
         let near = origin.starts_with("http://127.0.0.1:")
         let paused = (std.sys.Fs.read_text(std.path.join(folder, "paused")) ?? "") == "yes"
-        let board = std.sync.Shared.new_mutex(Board { manual: paused, events: history(folder), targets: saved_targets(folder) })
+        let board = std.sync.Shared.new_mutex(Board { manual: paused, events: history(folder), targets: saved_targets(folder), recent: recent(folder) })
         defer std.sync.Shared.release_mutex(move board)
         provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near }) } {
             scope {

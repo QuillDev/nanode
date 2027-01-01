@@ -11,7 +11,7 @@ pub struct Board {
     pub raise: bool = false, pub tray: bool = false, pub manual: bool = false, pub full: bool = false, pub quit: bool = false,
     pub title: str = "Connecting…", pub line: str = "", pub code: str = "",
     pub down: str = "", pub up: str = "", pub jobs: Vec<Slot> = [],
-    pub busy: bool = false, pub paired: bool = false, events: Vec<Event> = [], revision: u64 = 1,
+    pub busy: bool = false, pub paired: bool = false, events: Vec<Event> = [], recent: Vec<Past> = [], revision: u64 = 1,
     pub targets: Targets = Targets {}, pub turn: Turn = Turn {}, pub seen: Option<Use> = .None, pub trend: Trend = Trend {},
     /// Programs the running tool has started since the last look at the card, and whether the window shows the card.
     pub programs: Vec<u32> = [], pub watched: bool = false,
@@ -204,15 +204,15 @@ pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Boar
             w.measure(board.with_mutex { mut b => b.full })
             let given = std.json.decode_bytes<Option<Job>>(w.ask(.Post, "next")?.view_of()) ?? fail Trouble.Offline
             if given is .Some(job) {
-                record(board, folder, "#${job.id}  ${job.clip}  started")
+                let start = seconds()
+                board.with_mutex { mut b => b.begin(job.id, job.clip) }
                 try { w.take(board, job)? } catch {
                     e => {
-                        let outcome = if e is Trouble.Drawing { "failed" } else { "interrupted" }
-                        record(board, folder, "#${job.id}  ${job.clip}  $outcome")
+                        ended(board, folder, job.id, if e is Trouble.Drawing { "Failed" } else { "Interrupted" }, start)
                         fail e
                     }
                 }
-                record(board, folder, "#${job.id}  ${job.clip}  finished")
+                ended(board, folder, job.id, "Finished", start)
             }
         } catch {
             Trouble.Quit => return,

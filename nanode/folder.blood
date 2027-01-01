@@ -62,7 +62,7 @@ fn Worker.run_folder(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>
     let key = pinned(std.sys.Fs.read_text(std.path.join(std.path.join(w.folder, "tools"), "runner.hex")) ?? fail Trouble.Drawing) ?? fail Trouble.Drawing
     let folder = "$input-folder"
     if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
-    if !unseal(input, key)? { record(board, w.folder, "#${job.id}  refused, not signed by your queue"); fail Trouble.Drawing }
+    if !unseal(input, key)? { board.with_mutex { mut b => b.trouble(job.id, "Refused, not signed by your queue") }; fail Trouble.Drawing }
     std.sys.Fs.make_dir_all(folder)?
     defer std.sys.Fs.remove_tree(folder) ?? ()
     w.ready(board, job.lease)?
@@ -74,7 +74,7 @@ fn Worker.run_folder(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>
     std.sys.Fs.write(log, [])?
     let done: u64 = 0
     for step in plan.steps {
-        let line = "${done + 1} of ${plan.steps.len()}"
+        let line = "step ${done + 1} of ${plan.steps.len()}"
         board.with_mutex { mut b => b.line = line.clone() }
         w.ready(board, job.lease)?
         if step.copy.len() == 2 {
@@ -87,7 +87,7 @@ fn Worker.run_folder(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>
     }
     let outcome = Outcome { ok: done == plan.steps.len(), steps: done, total: plan.steps.len(), on: system() }
     std.sys.Fs.write_atomic(std.path.join(folder, "result.json"), std.bytes.of_str(std.json.encode(outcome)))?
-    if !outcome.ok { record(board, w.folder, "#${job.id}  stopped at step ${done + 1} of ${outcome.total}") }
+    if !outcome.ok { board.with_mutex { mut b => b.trouble(job.id, "Stopped at step ${done + 1} of ${outcome.total}") } }
     w.tar(board, job, ["-cf", output.clone(), "-C", folder.clone(), "result.json", "nanode.log", "out"])?
 }
 
