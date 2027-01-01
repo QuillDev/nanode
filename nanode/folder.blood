@@ -13,10 +13,11 @@ struct Plan { steps: Vec<Step>, minutes: u64 = 10 }
 @derive(std.Json)
 struct Step { run: Vec<str>, copy: Vec<str> = [] }
 @derive(std.Json)
-struct Outcome { ok: bool, steps: u64, total: u64 }
+struct Outcome { ok: bool, steps: u64, total: u64, on: str }
 
-/// The kind of folder this computer runs.
-fn runs() -> str { if std.os.target() is .Windows { "run-windows" } else { "run-mac" } }
+fn system() -> str { if std.os.target() is .Windows { "windows" } else { "mac" } }
+/// Folders made for this kind of computer, or for any.
+fn runs(clip: str) -> bool { clip == "gpu:run-${system()}" || clip == "gpu:run-any" }
 
 fn Plan.valid(p: Plan) -> bool {
     if p.steps.len() == 0 || p.steps.len() > MOST_STEPS || p.minutes == 0 || p.minutes > 720 { return false }
@@ -24,8 +25,9 @@ fn Plan.valid(p: Plan) -> bool {
     true
 }
 
-/// A program in the folder, or one named by its full path.
-fn program(folder: str, name: str) -> str {
+/// A program in the folder, or one named by its full path. `{os}` becomes windows or mac.
+fn program(folder: str, given: str) -> str {
+    let name = given.replace("{os}", system())
     if name.starts_with("/") || (name.len() > 2 && name.byte(1) == ':') { name.clone() } else { std.path.join(folder, name) }
 }
 
@@ -83,7 +85,7 @@ fn Worker.run_folder(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>
         if !w.finish(board, job, move child, plan.minutes * 60)? { break }
         done += 1
     }
-    let outcome = Outcome { ok: done == plan.steps.len(), steps: done, total: plan.steps.len() }
+    let outcome = Outcome { ok: done == plan.steps.len(), steps: done, total: plan.steps.len(), on: system() }
     std.sys.Fs.write_atomic(std.path.join(folder, "result.json"), std.bytes.of_str(std.json.encode(outcome)))?
     if !outcome.ok { record(board, w.folder, "#${job.id}  stopped at step ${done + 1} of ${outcome.total}") }
     w.tar(board, job, ["-cf", output.clone(), "-C", folder.clone(), "result.json", "nanode.log", "out"])?
@@ -93,6 +95,7 @@ test "a plan needs real steps, and a program is found in its folder unless named
     let plan = std.json.decode<Plan>("{\"steps\":[{\"run\":[\"shot.exe\",\"--shot\"],\"copy\":[\"a.json\",\"game/project.json\"]},{\"run\":[\"C:\\\\Windows\\\\x.exe\"]}]}")?
     assert plan.valid() && plan.minutes == 10 && plan.steps[1].copy.len() == 0
     assert program("/jobs/1", plan.steps[0].run[0]) == std.path.join("/jobs/1", "shot.exe")
+    assert program("/jobs/1", "{os}/shot.exe") == std.path.join("/jobs/1", "${system()}/shot.exe")
     assert program("/jobs/1", plan.steps[1].run[0]) == r"C:\Windows\x.exe"
     for bad in ["{\"steps\":[]}", "{\"steps\":[{\"run\":[]}]}", "{\"steps\":[{\"run\":[\"a\"],\"copy\":[\"b\"]}]}"] { assert !std.json.decode<Plan>(bad)?.valid() }
 }

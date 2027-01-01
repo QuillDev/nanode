@@ -10,7 +10,7 @@ fn beat_code(mut b: Book, secret: str, lease: str, now: i64) -> u16 { code(try b
 fn waiting_job(id: i64, clip: str) -> Work { Work { id: id, clip: clip.clone(), frame: .None, status: "queued", attempts: 0, lease: .None, expires: .None, device: .None } }
 /// A queue whose one computer, holding the secret "pc", is paired.
 fn paired(move jobs: Vec<Work>) -> Book {
-    Book { devices: [Device { digest: digest("pc"), id: "0123-4567-89AB", created: 1000, approved: 1, last_seen: .None, state: .None, gpu: .None }], jobs: jobs }
+    Book { devices: [Device { digest: digest("pc"), id: "0123-4567-89AB", created: 1000, approved: 1, last_seen: .None, state: .None, gpu: .None, offer: .None, load: .None, asked: .None }], jobs: jobs }
 }
 
 /// What `transfer` keeps for one job: its file, and the size recorded for each range.
@@ -205,4 +205,57 @@ test "two paired computers work at once and each only gets jobs for its own tool
     assert beat_code(mut b, mac.secret, two.lease, 1004) == 403
     assert beat_code(mut b, pc.secret, one.lease, 1004) == 200
     assert b.waiting(pc.secret, 1004, ",gpu:metal,", true)
+}
+
+fn busy(cpu: u32, gpu: u32, game: bool = false, battery: bool = false, memory: u64 = 16) -> Option<Load> {
+    .Some(Load { cpu: cpu, gpu: .Some(gpu), memory: memory * GB, gpu_memory: .None, battery: battery, game: game })
+}
+/// Two paired computers that can both do "any", reporting these loads at 1000.
+fn pair_of(pc: Option<Load>, mac: Option<Load>, move jobs: Vec<Work>) -> Book fails { Refused } {
+    let b = paired(move jobs)
+    b.devices.push(Device { digest: digest("mac"), id: "BA98-7654-3210", created: 1000, approved: 1, last_seen: .None, state: .None, gpu: .None, offer: .None, load: .None, asked: .None })
+    b.asks("pc", 1000, ANY, true, .WithAvatar, pc)?
+    b.asks("mac", 1000, ANY, true, .WithAvatar, mac)?
+    b
+}
+const ANY: str = ",gpu:any,"
+/// Which of the two would be given the oldest job.
+fn chosen(b: Book, now: i64 = 1001) -> str {
+    let pc = b.waiting("pc", now, ANY, true)
+    let mac = b.waiting("mac", now, ANY, true)
+    if pc && mac { "both" } else if pc { "pc" } else if mac { "mac" } else { "none" }
+}
+
+test "a job goes to the computer with more room" {
+    assert chosen(pair_of(busy(5, 10), busy(20, 60), [waiting_job(1, "gpu:any")])?) == "pc"
+    // The busier of processor and graphics card decides.
+    assert chosen(pair_of(busy(90, 0), busy(20, 60), [waiting_job(1, "gpu:any")])?) == "mac"
+    // A game, a battery and little free memory each count against an idle computer.
+    assert chosen(pair_of(busy(5, 5, true), busy(70, 70), [waiting_job(1, "gpu:any")])?) == "mac"
+    assert chosen(pair_of(busy(5, 5, false, true), busy(40, 40), [waiting_job(1, "gpu:any")])?) == "mac"
+    assert chosen(pair_of(busy(5, 5, false, false, 2), busy(60, 60), [waiting_job(1, "gpu:any")])?) == "mac"
+    // One that doesn't say how busy it is goes last.
+    assert chosen(pair_of(.None, busy(50, 50), [waiting_job(1, "gpu:any")])?) == "mac"
+}
+
+test "a job is never held for a computer that can't take it" {
+    let b = pair_of(busy(5, 5, true), busy(5, 5), [waiting_job(1, "gpu:any")])?
+    assert chosen(b) == "mac"
+    // It stopped asking.
+    assert b.waiting("pc", 1020, ANY, true)
+    let gone = b.clone()
+    gone.beat("mac", .Paused, "", 1001)?
+    assert chosen(gone) != "none" && gone.waiting("pc", 1001, ANY, true)
+    // It lacks the tool.
+    let other = pair_of(busy(90, 90), busy(0, 0), [waiting_job(1, "gpu:cycles")])?
+    assert other.waiting("pc", 1001, ",gpu:cycles,", true)
+}
+
+test "jobs spread out before any computer gets a second one" {
+    let b = pair_of(busy(0, 0), busy(40, 40), [waiting_job(1, "gpu:any"), waiting_job(2, "gpu:any"), waiting_job(3, "gpu:any")])?
+    assert chosen(b) == "pc"
+    let _ = b.next("pc", 1001, "one", ANY, true)? ?? { assert false; return }
+    assert chosen(b) == "mac"
+    let _ = b.next("mac", 1001, "two", ANY, true)? ?? { assert false; return }
+    assert chosen(b) == "pc"
 }

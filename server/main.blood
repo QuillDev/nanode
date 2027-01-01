@@ -39,7 +39,7 @@ fn serve(port: u16) needs { std.sys.Host, sql.Db } fails { Stop, std.sys.IoError
 struct Line { id: i64, clip: str, frame: Option<i64>, status: str, attempts: i64, gpu: Option<str> }
 
 fn status() needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
-    for pc in queue.overview(now())?.computers { say("${pc.id} ${pc.state ?? "paired"} ${pc.idle}s ago") }
+    for pc in queue.overview(now())?.computers { say("${pc.id} ${pc.state ?? "paired"} ${pc.idle}s ago ${pc.summary()}") }
     for id in queue.pending(now())? { say("$id pending") }
     for j in sql"SELECT id, clip, frame, status, attempts, gpu FROM jobs ORDER BY id DESC LIMIT 20".query_as<Line>()? {
         let what = match j.frame { .Some(n) => "$n", .None => "video" }

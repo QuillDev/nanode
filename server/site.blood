@@ -232,7 +232,12 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         if meta.match_status != 200 { return .Reply(plain(404)) }
         let route = ROUTES[meta.route_id.to_u64()].2
         if route == .Next {
-            live.with_mutex { mut l => l.held.push(held(req, files, meta.request_id, now())) }
+            let h = held(req, files, meta.request_id, now())
+            try { queue.asks(h.secret, now(), h.tools, h.pipeline, h.support, queue.read_load(req.header("X-Load") ?? ""))? } catch {
+                queue.Refused { code } => return .Reply(plain(code)),
+                _ => return .Reply(plain(500)),
+            }
+            live.with_mutex { mut l => l.held.push(h.clone()) }
             return .Pull { head: http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok() }
         }
         .Reply(try { if route.renders() { render(route, req, files)? } else { page(route, req, files, live)? } } catch {
