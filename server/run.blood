@@ -9,7 +9,7 @@ struct Plan { on: str, steps: Vec<Step>, minutes: u64 = 10 }
 @derive(std.Json)
 struct Step { run: Vec<str>, copy: Vec<str> = [] }
 @derive(std.Json)
-struct Outcome { ok: bool, steps: u64, total: u64 }
+struct Outcome { ok: bool, steps: u64, total: u64, on: Option<str> }
 
 /// The queue's signing key, made the first time.
 fn run_key() -> [u8; 32] needs { std.sys.Fs, std.sys.Random } fails { Stop, std.sys.IoError, std.Malformed, std.os.Errno } {
@@ -45,7 +45,7 @@ fn seal(path: str, key: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError }
 fn run_folder(given: str) -> bool needs { std.sys.Host, sql.Db } fails { Stop, sql.Error, std.os.Errno, std.sys.IoError, std.Malformed } {
     let folder = std.sys.Fs.resolve(given)?
     let plan = std.json.decode<Plan>(std.sys.Fs.read_text(std.path.join(folder, "nanode.json"))?) ?? fail Stop { why: "nanode.json needs \"on\" and \"steps\"" }
-    if plan.on != "windows" && plan.on != "mac" { fail Stop { why: "\"on\" is windows or mac" } }
+    if plan.on != "windows" && plan.on != "mac" && plan.on != "any" { fail Stop { why: "\"on\" is windows, mac or any" } }
     if plan.steps.len() == 0 { fail Stop { why: "nanode.json has no steps" } }
     let key = run_key()?
     let name = std.path.file_name(folder) ?? "folder"
@@ -53,8 +53,8 @@ fn run_folder(given: str) -> bool needs { std.sys.Host, sql.Db } fails { Stop, s
     std.sys.Fs.create_dir_mode(box, 0o700)?
     defer std.sys.Fs.remove_tree(box) ?? ()
     let pack = std.path.join(std.sys.Fs.resolve(box)?, name)
-    // Zstandard's long window sends repeated assets once. The tar on a Mac can't read it.
-    tar(["-C", folder.clone(), "--exclude=./out", "--exclude=./nanode.log", "--exclude=./result.json", "-I", if plan.on == "windows" { "zstd -3 -T4 --long=27" } else { "gzip -2" }, "-cf", pack.clone(), "."])?
+    // A long window sends repeated assets once. The tar on a Mac can't read Zstandard, and XZ is slower.
+    tar(["-C", folder.clone(), "--exclude=./out", "--exclude=./nanode.log", "--exclude=./result.json", "-I", if plan.on == "windows" { "zstd -3 -T4 --long=27" } else { "xz -T1 --lzma2=preset=1,dict=128MiB" }, "-cf", pack.clone(), "."])?
     seal(pack, key)?
     let id = queue.submit("run-${plan.on}", pack)?
     std.sys.Stdio.eprintln("#$id ${std.sys.Fs.stat(pack)?.len / 1_000_000} MB, ${plan.steps.len()} steps")
@@ -70,6 +70,7 @@ fn run_folder(given: str) -> bool needs { std.sys.Host, sql.Db } fails { Stop, s
     defer std.sys.Fs.remove(made) ?? ()
     tar(["-xf", made.clone(), "-C", folder.clone()])?
     let outcome = std.json.decode<Outcome>(std.sys.Fs.read_text(std.path.join(folder, "result.json"))?) ?? fail Stop { why: "The computer sent back no result" }
+    if outcome.on is .Some(on) { std.sys.Stdio.eprintln("Ran on $on") }
     if !outcome.ok { std.sys.Stdio.eprintln("Stopped at step ${outcome.steps + 1} of ${outcome.total}. See nanode.log") }
     outcome.ok
 }

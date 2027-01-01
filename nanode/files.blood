@@ -6,7 +6,7 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     let root = std.path.join(folder, "tools")
     if std.sys.Fs.exists(std.path.join(root, "ffmpeg.exe")) ?? false { tools.push("gpu:av1-1080p,") }
     if std.sys.Fs.exists(std.path.join(root, r"blender\blender.exe")) ?? false { tools.push("gpu:cycles,gpu:cycles-bake,") }
-    if std.sys.Fs.exists(std.path.join(root, "runner.hex")) ?? false { tools.push("gpu:${runs()},") }
+    if std.sys.Fs.exists(std.path.join(root, "runner.hex")) ?? false { tools.push("gpu:run-${system()},gpu:run-any,") }
     let entries = std.sys.Fs.list(std.path.join(root, "custom")) ?? return tools
     for e in entries {
         if e.kind != .File || !e.name.ends_with(suffix()) { continue }
@@ -95,7 +95,7 @@ fn Worker.file_job(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>,
             if stream { uploader.upload_growing(board, job, output) } else { [] }
         }
         let error: Option<Trouble> = try {
-            if job.clip == "gpu:${runs()}" { w.run_folder(board, job, input, output)? } else { w.run_tool(board, job, input, output)? }
+            if runs(job.clip) { w.run_folder(board, job, input, output)? } else { w.run_tool(board, job, input, output)? }
             .None
         } catch { std.sys.IoError { .. } => .Some(Trouble.Drawing), e => .Some(e) }
         board.with_mutex { mut b =>

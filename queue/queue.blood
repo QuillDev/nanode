@@ -40,9 +40,10 @@ struct Column { name: str }
 /// Makes the tables, and brings an older queue up to date.
 pub fn prepare() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SCHEMA)?
-    let gpu = false
-    for c in sql"PRAGMA table_info(devices)".query_as<Column>()? { if c.name == "gpu" { gpu = true } }
-    if !gpu { sql.exec_script("ALTER TABLE devices ADD COLUMN gpu TEXT")? }
+    let have = sql"PRAGMA table_info(devices)".query_as<Column>()?.map({ c => c.name.clone() })
+    for (name, kind) in [("gpu", "TEXT"), ("offer", "TEXT"), ("load", "TEXT"), ("asked", "INTEGER")] {
+        if !have.any({ h => h == name }) { sql.exec_script("ALTER TABLE devices ADD COLUMN $name $kind")? }
+    }
     for c in sql"PRAGMA table_info(jobs)".query_as<Column>()? { if c.name == "device" { return } }
     sql.exec_script("ALTER TABLE jobs ADD COLUMN device TEXT")?
 }
@@ -60,7 +61,7 @@ fn digest(secret: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(secret)),
 
 pub fn approved(secret: str) -> bool needs { sql.Db } fails { sql.Error } {
     let d = digest(secret)
-    Book { devices: sql"SELECT digest, id, created, approved, last_seen, state, gpu FROM devices WHERE digest = $d".query_as<Device>()?, jobs: [] }.approved(secret)
+    Book { devices: sql"SELECT digest, id, created, approved, last_seen, state, gpu, offer, load, asked FROM devices WHERE digest = $d".query_as<Device>()?, jobs: [] }.approved(secret)
 }
 
 /// Gives a new computer an ID to show, or says how a known one stands. Asking again never extends an ID's life.
@@ -197,11 +198,24 @@ pub fn give_up(secret: str, lease: str, now: i64) needs { sql.Db } fails { sql.E
 
 /// True only when `next` has something to hand out, so a held request can't end early and spin.
 pub fn waiting(secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool needs { sql.Db } fails { sql.Error } {
-    Book { devices: [], jobs: sql"SELECT id, clip, frame, status, attempts, lease, expires, device FROM jobs WHERE status = 'running' OR id IN (SELECT min(id) FROM jobs WHERE status = 'queued' GROUP BY clip)".query_as<Work>()? }.waiting(secret, now, tools, pipeline, support)
+    Book {
+        devices: sql"SELECT digest, id, created, approved, last_seen, state, gpu, offer, load, asked FROM devices".query_as<Device>()?,
+        jobs: sql"SELECT id, clip, frame, status, attempts, lease, expires, device FROM jobs WHERE status = 'running' OR id IN (SELECT min(id) FROM jobs WHERE status = 'queued' GROUP BY clip)".query_as<Work>()?,
+    }.waiting(secret, now, tools, pipeline, support)
+}
+
+/// A computer starts waiting for work.
+pub fn asks(secret: str, now: i64, tools: str, pipeline: bool, support: Support, free: Option<Load>) needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write { mut tx =>
+        let old = Book { devices: load_devices(tx)?, jobs: [] }
+        let b = old.clone()
+        b.asks(secret, now, tools, pipeline, support, free)?
+        save(tx, old, b)?
+    }?
 }
 
 @derive(std.Json)
-pub struct Computer { pub id: str, pub state: Option<str>, pub idle: i64, pub gpu: Option<str>, pub working: bool }
+pub struct Computer { pub id: str, pub state: Option<str>, pub idle: i64, pub gpu: Option<str>, pub load: Option<str>, pub working: bool }
 @derive(sql.Row, std.Json)
 pub struct Listed { pub id: i64, pub clip: str, pub frame: Option<i64>, pub status: str }
 @derive(std.Json)
@@ -209,7 +223,7 @@ pub struct Overview { pub computers: Vec<Computer>, pub jobs: Vec<Listed> }
 
 pub fn overview(now: i64) -> Overview needs { sql.Db } fails { sql.Error } {
     let b = Book {
-        devices: sql"SELECT digest, id, created, approved, last_seen, state, gpu FROM devices WHERE approved = 1 ORDER BY created, id".query_as<Device>()?,
+        devices: sql"SELECT digest, id, created, approved, last_seen, state, gpu, offer, load, asked FROM devices WHERE approved = 1 ORDER BY created, id".query_as<Device>()?,
         jobs: sql"SELECT id, clip, frame, status, attempts, lease, expires, device FROM jobs WHERE status = 'running'".query_as<Work>()?,
     }
     Overview { computers: b.computers(now), jobs: sql"SELECT id, clip, frame, status FROM jobs WHERE clip NOT LIKE 'gpu:%' ORDER BY id DESC LIMIT 50".query_as<Listed>()? }
