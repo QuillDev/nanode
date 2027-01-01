@@ -1,7 +1,7 @@
 /// The graphics card's recent use, and the targets nanode keeps it under.
 namespace nanode
 
-const CARD: u64 = 120
+const SETTINGS: u64 = 120
 /// A target's message is one of these plus the percent. The `SET` ones end a drag.
 const GAMING: u64 = 1000
 const IDLE: u64 = 2000
@@ -30,9 +30,9 @@ fn verdict(s: Screen) -> str {
     }
 }
 
-fn card(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
+fn settings(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
     p.button(nako.ui.spot(left + 22.0, 16.0, 72.0, 32.0), nako.ui.Button { label: "Back", size: 14.0, kind: .Quiet }, BACK)
-    p.write(nako.ui.spot(left + 114.0, 16.0, 166.0, 32.0), "GPU", nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
+    p.write(nako.ui.spot(left + 114.0, 16.0, 166.0, 32.0), "Settings", nako.ui.Type { size: 17.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Center })
     p.write(nako.ui.spot(left + 22.0, 60.0, 350.0, 24.0), verdict(s), nako.ui.Type { size: 15.0, ink: DARK, face: nako.ui.SEMIBOLD })
     let small = nako.ui.Type { size: 12.0, ink: 0x62626d }
     let at = nako.ui.spot(left + 54.0, 120.0, 318.0, 130.0)
@@ -61,7 +61,7 @@ fn card(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
     p.path(nako.ui.spot(at.x, at.y + (100 - target).to_f32() / 100.0 * at.h, at.w, 1.0), 1.5, "5 4", "M0 0H${at.w}", 0xdb2777)
     p.write(nako.ui.spot(at.x, at.y + at.h + 6.0, 120.0, 16.0), "10 min ago", small)
     p.write(nako.ui.spot(at.x + at.w - 120.0, at.y + at.h + 6.0, 120.0, 16.0), "Now", nako.ui.Type { align: .Right, ..small })
-    for (y, label, value) in [(292.0f32, "Target in full screen", s.targets.gaming), (342.0, "Target otherwise", s.targets.idle)] {
+    for (y, label, value) in [(292.0f32, "GPU limit in full screen", s.targets.gaming), (342.0, "GPU limit otherwise", s.targets.idle)] {
         p.write(nako.ui.spot(left + 22.0, y, 250.0, 22.0), label, nako.ui.Type { size: 14.0, ink: DARK })
         p.write(nako.ui.spot(left + 272.0, y, 100.0, 22.0), if value >= 100 { "No limit" } else { "$value%" }, nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD, align: .Right })
     }
@@ -70,8 +70,8 @@ fn card(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
 fn sliders(s: Screen, mut v: ui.View<u64>, left: f32) {
     let look = nako.ui.Slider { track: .Some(ui.Color.from_rgb(0xdfe1e6, 1.0)), fill: .Some(ui.Color.from_rgb(0xdb2777, 1.0)), knob: .Some(ui.Color.from_rgb(0xffffff, 1.0)), edge: .Some(ui.Color.from_rgb(DARK, 1.0)) }
     v.col("targets", ui.Box { w: .Hug, h: .Hug, gap: 26.0, pad: ui.Insets { left: left + 22.0, top: 314.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        nako.ui.slider(mut v, "gaming", "Target in full screen", 350.0, s.targets.gaming.to_f32() / 100.0, look) { part, done => dragged(GAMING, part, done) }
-        nako.ui.slider(mut v, "idle", "Target otherwise", 350.0, s.targets.idle.to_f32() / 100.0, look) { part, done => dragged(IDLE, part, done) }
+        nako.ui.slider(mut v, "gaming", "GPU limit in full screen", 350.0, s.targets.gaming.to_f32() / 100.0, look) { part, done => dragged(GAMING, part, done) }
+        nako.ui.slider(mut v, "idle", "GPU limit otherwise", 350.0, s.targets.idle.to_f32() / 100.0, look) { part, done => dragged(IDLE, part, done) }
     }
 }
 

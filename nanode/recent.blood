@@ -1,7 +1,12 @@
 /// What nanode did lately, for the main screen.
 namespace nanode
 
-const KEPT: u64 = 50
+const KEPT: u64 = 1000
+/// How many more show each time the list nears its end.
+const MORE: u64 = 30
+const LINE_H: f32 = 46.0
+const HEAD_H: f32 = 36.0
+const JOBS: str = "jobs"
 
 /// One job. `at` is the UTC time it ended, and `result` is empty while it runs.
 @derive(std.Json)
@@ -43,22 +48,60 @@ fn lasted(s: u64) -> str {
     "${s / 3600} h ${s % 3600 / 60} min"
 }
 
-/// The newest jobs that fit between `top` and the buttons.
-fn list_recent(s: Screen, mut p: nako.ui.Paper<u64>, left: f32, top: f32) {
+/// Where the list of jobs goes, between the top of the window and the buttons.
+fn Screen.room(s: Screen) -> nako.ui.Spot { nako.ui.spot(0.0, 76.0, s.w, s.h - 152.0) }
+fn Screen.length(s: Screen) -> f32 {
+    let h = HEAD_H + std.num.max(s.recent.len(), 1).to_f32() * LINE_H
+    if s.rows.len() > 0 { h += HEAD_H }
+    for row in s.rows { h += row.height() }
+    h
+}
+
+/// How many ended jobs to show once the list is scrolled to `at` of `most`.
+fn enough(shown: u64, kept: u64, at: f32, most: f32) -> u64 { if shown < kept && at > most - 300.0 { shown + MORE } else { shown } }
+
+/// Running jobs, then ended ones from the newest down.
+fn jobs(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
     let small = nako.ui.Type { size: 12.0, ink: 0x62626d }
-    p.block(nako.ui.spot(left + 22.0, top, 350.0, 1.0), 0xdfe1e6, 0.0)
-    p.write(nako.ui.spot(left + 22.0, top + 10.0, 200.0, 20.0), "Recent jobs", small)
-    let y = top + 36.0
-    let n = s.recent.len()
-    if n == 0 { p.write(nako.ui.spot(left + 22.0, y, 350.0, 24.0), "No jobs yet", nako.ui.Type { size: 14.0, ink: DARK }) }
-    for i in 0..n {
-        if y + 40.0 > 402.0 { break }
-        let job = s.recent[n - 1 - i]
-        p.block(nako.ui.spot(left + 22.0, y + 7.0, 8.0, 8.0), if job.result == "Finished" { 0x047857 } else { 0xdc2626 }, 4.0)
-        p.write(nako.ui.spot(left + 39.0, y, 333.0, 22.0), p.short(job.title(), 14.0, nako.ui.SEMIBOLD, 333.0), nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
-        p.write(nako.ui.spot(left + 39.0, y + 20.0, 333.0, 18.0), "${job.result} · ${job.at} · ${lasted(job.seconds)}", small)
-        y += 46.0
+    let room = s.room()
+    p.block(nako.ui.spot(left + 22.0, room.y - 1.0, 350.0, 1.0), 0xdfe1e6, 0.0)
+    p.open(room)
+    let y = room.y - s.scrolls.offset(JOBS).y
+    if s.rows.len() > 0 {
+        p.write(nako.ui.spot(left + 22.0, y + 10.0, 200.0, 20.0), "Running", small)
+        y = activity(s, mut p, left, y + HEAD_H)
     }
+    p.write(nako.ui.spot(left + 22.0, y + 10.0, 200.0, 20.0), "Recent", small)
+    y += HEAD_H
+    if s.recent.len() == 0 { p.write(nako.ui.spot(left + 22.0, y, 350.0, 24.0), "No jobs yet", nako.ui.Type { size: 14.0, ink: DARK }) }
+    for job in s.recent {
+        if y < room.y + room.h && y + LINE_H > room.y {
+            p.block(nako.ui.spot(left + 22.0, y + 7.0, 8.0, 8.0), if job.result == "Finished" { 0x047857 } else { 0xdc2626 }, 4.0)
+            p.write(nako.ui.spot(left + 39.0, y, 333.0, 22.0), p.short(job.title(), 14.0, nako.ui.SEMIBOLD, 333.0), nako.ui.Type { size: 14.0, ink: DARK, face: nako.ui.SEMIBOLD })
+            p.write(nako.ui.spot(left + 39.0, y + 20.0, 333.0, 18.0), "${job.result} · ${job.at} · ${lasted(job.seconds)}", small)
+        }
+        y += LINE_H
+    }
+    if s.scrolls.areas.len() > 0 { p.shade_round(s.scrolls.thumb(0, false), DARK, 0.25, 3.0) }
+}
+
+/// The newest ended jobs, newest first, up to `most` of them.
+fn Board.latest(b: Board, most: u64) -> Vec<Past> {
+    let out: Vec<Past> = []
+    let i = b.recent.len()
+    while i > 0 && out.len() < most { i -= 1; if b.recent[i].at != "" { out.push(b.recent[i].clone()) } }
+    out
+}
+
+test "scrolling near the end shows more jobs until none are left" {
+    assert enough(30, 100, 0.0, 1100.0) == 30
+    assert enough(30, 100, 900.0, 1100.0) == 60
+    assert enough(120, 100, 4000.0, 4000.0) == 120
+    let b = Board {}
+    for i in 0..40 { b.recent.push(Past { id: i.to_i64(), name: "", tool: "cycles", at: if i == 39 { "" } else { "x" } }) }
+    let top = b.latest(30)
+    assert top.len() == 30 && top[0].id == 38 && top[29].id == 9
+    assert b.latest(60).len() == 39
 }
 
 test "a job shows by name with how it ended, and a retry replaces its first try" {
@@ -77,7 +120,7 @@ test "a job shows by name with how it ended, and a retry replaces its first try"
     assert said == "hanekawa-v22: Finished"
     let kept = read_recent(saved)
     assert kept.len() == 2 && kept[0].id == 5 && kept[1].id == 4 && kept[1].result == "Finished"
-    for i in 0..60 { b.begin(100 + i.to_i64(), "gpu:cycles") }
+    for i in 0..KEPT + 10 { b.begin(100 + i.to_i64(), "gpu:cycles") }
     assert b.recent.len() == KEPT
     assert lasted(75) == "1 min 15 s" && lasted(3720) == "1 h 2 min"
 }

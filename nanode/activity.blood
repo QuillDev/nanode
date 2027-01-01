@@ -46,18 +46,20 @@ fn details(s: Screen, mut p: nako.ui.Paper<u64>, left: f32) {
         let _ = p.paragraph(left + 22.0, 246.0, 350.0, row.name, nako.ui.Type { size: 14.0, ink: 0x52525b }, 18.0)
     }
 }
+fn Row.height(r: Row) -> f32 { if r.extra == "" { 72.0 } else { 94.0 } }
+
 /// Draws the jobs under way from `top` down, and gives where they end.
 fn activity(s: Screen, mut p: nako.ui.Paper<u64>, left: f32, top: f32) -> f32 {
     let y = top
     for i in 0..s.rows.len() {
         let row = s.rows[i]
-        p.block(nako.ui.spot(left + 22.0, y, 350.0, 1.0), 0xdfe1e6, 0.0)
+        if i > 0 { p.block(nako.ui.spot(left + 22.0, y, 350.0, 1.0), 0xdfe1e6, 0.0) }
         p.write(nako.ui.spot(left + 22.0, y + 10.0, 263.0, 26.0), p.short(row.title, 16.0, nako.ui.SEMIBOLD, 263.0), nako.ui.Type { size: 16.0, ink: DARK, face: nako.ui.SEMIBOLD })
         p.button(nako.ui.spot(left + 294.0, y + 12.0, 78.0, 30.0), nako.ui.Button { label: "Details", size: 13.0, kind: .Quiet }, DETAILS + i)
         p.block(nako.ui.spot(left + 22.0, y + 45.0, 8.0, 8.0), row.color, 4.0)
         p.write(nako.ui.spot(left + 39.0, y + 37.0, 250.0, 24.0), row.state, nako.ui.Type { size: 14.0, ink: DARK })
-        if row.extra != "" { p.write(nako.ui.spot(left + 39.0, y + 59.0, 333.0, 22.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK }); y += 22.0 }
-        y += 72.0
+        if row.extra != "" { p.write(nako.ui.spot(left + 39.0, y + 59.0, 333.0, 22.0), row.extra, nako.ui.Type { size: 14.0, ink: DARK }) }
+        y += row.height()
     }
     y
 }
