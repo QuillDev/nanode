@@ -42,7 +42,7 @@ fn still() needs { std.sys.Host, Native, nako.platform.MediaApi } fails { std.sy
         // H.264 on a Mac goes through nanode's ffmpeg.
         let ffmpeg = std.path.join(std.sys.Env.var("HOME") ?? fail .Video, "nanode/tools/ffmpeg")
         let cmd = std.sys.Command { program: ffmpeg, args: ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${side}x$side", "-r", "$fps", "-i", "-",
-            "-c:v", "h264_videotoolbox", "-b:v", "7M", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", args[1].clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+            "-c:v", "h264_videotoolbox", "-b:v", "7M", "-pix_fmt", "yuv420p", "-f", "mp4", args[1].clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
         let movie = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
         let drawn: Option<()> = try {
             for i in 0..count {
