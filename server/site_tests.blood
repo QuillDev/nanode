@@ -12,31 +12,31 @@ fn arrived(sent: http.TestReq) -> http.Request fails { queue.Refused } {
     let rx = std.bytes.Bytes.new()
     rx.push_bytes(sent.to_http1_bytes() ?? [])
     let scan: u64 = 0
-    let .Whole { req } = http.next_request(rx.view_of(), mut scan, MOST_RENDER) else { fail queue.Refused { code: 400 } }
+    let .Whole { req } = http.next_request(rx.view_of(), mut scan, MOST_BODY) else { fail queue.Refused { code: 400 } }
     http.Request.from_wire(req, move rx)
 }
 fn route_of(req: http.Request) -> Route fails { queue.Refused } {
     for r in ROUTES { if std.bytes.of_str(r.1).view_of() == req.path() && std.text.show(r.0) == std.text.show(req.method()) { return r.2 } }
     fail queue.Refused { code: 404 }
 }
-fn site(move model: Vec<u8>) -> Files { Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [], model: model } }
+fn site() -> Files { Files { origin: PAGE_ORIGIN, host: "render.example.org", page: "", script: "", icon: [] } }
 /// The status a request's head gets, when "signed-in" is the owner's session.
 fn head(b: queue.Book, sent: http.TestReq) -> u16 fails { queue.Refused } {
     let req = arrived(sent)?
     let k = Keyring { passkeys: [], links: [], sessions: [Ticket { digest: queue.digest("signed-in"), expires: 9_999_999_999 }] }
-    check(route_of(req)?, req, site([]), { s => k.signed_in(s, 1000) }, { s => b.approved(s) })
+    check(route_of(req)?, req, site(), { s => k.signed_in(s, 1000) }, { s => b.approved(s) })
 }
 fn file_job(id: i64, clip: str) -> queue.Work { queue.Work { id: id, clip: clip.clone(), frame: .None, status: "queued", attempts: 0, lease: .None, expires: .None, device: .None } }
 
 test "strangers can't pair, unpair, look or take work" {
-    let b = queue.Book { devices: [], jobs: [file_job(1, "hop")] }
+    let b = queue.Book { devices: [], jobs: [file_job(1, "gpu:cycles")] }
     let pc = b.hello("", 1000, "pc", "0123456789AB")?
     let mine = "__Host-nanode=${pc.secret}"
     let claim = "{\"id\":\" ${std.text.ascii_lower_str(pc.id)}\"}"
     assert head(b, ask("/api/pair", "", PAGE_ORIGIN).body_text(claim))? == 401
     assert head(b, ask("/api/unpair", "", PAGE_ORIGIN).body_text("{}"))? == 401
     assert head(b, http.TestReq.get("/api/state").host("render.example.org"))? == 401
-    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool", "/api/cue"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 403 }
+    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 403 }
 
     let owner = "__Host-session=signed-in"
     assert head(b, ask("/api/pair", owner, "https://evil.example.org").body_text(claim))? == 403
@@ -44,15 +44,15 @@ test "strangers can't pair, unpair, look or take work" {
     assert head(b, pair)? == 200
     let body = std.json.decode_bytes<std.json.Value>(arrived(pair)?.body_bytes())?
     assert b.approve(shown_id(text_field(body, "id")), 1000)
-    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool", "/api/cue"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 200 }
+    for path in ["/render/v1/next", "/render/v1/tools", "/render/v1/tool"] { assert head(b, ask(path, mine, PAGE_ORIGIN))? == 200 }
 
     let digest = std.enc.hex_32(std.crypto.sha256(b"bytes"))
     assert tool_file(.Tools, arrived(ask("/render/v1/tools", mine, PAGE_ORIGIN))?) == .Some("tools/catalog")
     assert tool_file(.Tool, arrived(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", "../bad"))?) is .None
     assert tool_file(.Tool, arrived(ask("/render/v1/tool", mine, PAGE_ORIGIN).header("X-Tool-Hash", digest))?) == .Some("tools/$digest.exe")
-    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN))?, site([1, 2, 3]), 1, 1000)
-    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline, h.support)?
-    assert std.json.encode(job).contains("\"clip\":\"hop\"")
+    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))?, 1, 1000)
+    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline)?
+    assert std.json.encode(job).contains("\"clip\":\"gpu:cycles\"")
 }
 
 test "a paired tool downloads the source and returns its file in blocks" {
@@ -60,8 +60,8 @@ test "a paired tool downloads the source and returns its file in blocks" {
     let pc = b.hello("", 1000, "pc", "0123456789AB")?
     let mine = "__Host-nanode=${pc.secret}"
     assert b.approve(pc.id, 1000)
-    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))?, site([]), 1, 1000)
-    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline, h.support)? ?? { assert false; return }
+    let h = held(arrived(ask("/render/v1/next", mine, PAGE_ORIGIN).header("X-GPU-Tools", ",gpu:cycles,"))?, 1, 1000)
+    let job = b.next(h.secret, 1000, LEASE, h.tools, h.pipeline)? ?? { assert false; return }
     assert job.id == 1
     let input = "/render/v1/input"
     let output = "/render/v1/output"

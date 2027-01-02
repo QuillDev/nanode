@@ -4,7 +4,7 @@ const LETTERS: str = "0123456789AB"
 
 fn code(r: Result<(), Refused>) -> u16 { match r { .Ok(_) => 200, .Err(e) => e.code } }
 /// The status a refused request gets, or 200.
-fn next_code(mut b: Book, secret: str, now: i64) -> u16 { code(try { let _ = b.next(secret, now, "unused")? }) }
+fn next_code(mut b: Book, secret: str, now: i64) -> u16 { code(try { let _ = b.next(secret, now, "unused", ",gpu:cycles,")? }) }
 fn beat_code(mut b: Book, secret: str, lease: str, now: i64) -> u16 { code(try b.beat(secret, .Busy, lease, now)) }
 
 fn waiting_job(id: i64, clip: str) -> Work { Work { id: id, clip: clip.clone(), frame: .None, status: "queued", attempts: 0, lease: .None, expires: .None, device: .None } }
@@ -43,7 +43,7 @@ fn upload(mut b: Book, mut d: Disk, lease: str, now: i64, offset: u64, data: [u8
 }
 
 test "only the approved computer gets work, and revoking it returns the job" {
-    let b = Book { devices: [], jobs: [waiting_job(1, "twirl")] }
+    let b = Book { devices: [], jobs: [waiting_job(1, "gpu:cycles")] }
     let one = b.hello("", 1000, "one", LETTERS)?
     let two = b.hello("", 1000, "two", "BA9876543210")?
     assert !b.approved(one.secret)
@@ -51,13 +51,13 @@ test "only the approved computer gets work, and revoking it returns the job" {
     assert b.approve(one.id, 1001)
     assert b.approved(one.secret) && !b.approved(two.secret)
     assert next_code(mut b, two.secret, 1002) == 403
-    let job = b.next(one.secret, 1002, "first")? ?? { assert false; return }
-    assert b.next(one.secret, 1003, "second")? is .None
+    let job = b.next(one.secret, 1002, "first", ",gpu:cycles,")? ?? { assert false; return }
+    assert b.next(one.secret, 1003, "second", ",gpu:cycles,")? is .None
     b.revoke()
     assert beat_code(mut b, one.secret, job.lease, 1004) == 403
     let new = b.hello("", 1005, "new", LETTERS)?
     assert b.approve(new.id, 1005)
-    let again = b.next(new.secret, 1006, "third")? ?? { assert false; return }
+    let again = b.next(new.secret, 1006, "third", ",gpu:cycles,")? ?? { assert false; return }
     assert again.id == job.id && again.lease == "third"
     assert beat_code(mut b, new.secret, job.lease, 1007) == 409
 }
@@ -72,23 +72,13 @@ test "a pairing ID expires on time, however often it is asked for" {
 }
 
 test "a lease that ran out can't deliver, and the third loss fails the job" {
-    let b = paired([waiting_job(1, "hop")])
+    let b = paired([waiting_job(1, "gpu:cycles")])
     for i in 0..3i64 {
-        let job = b.next("pc", i * 100, "lease-$i")? ?? { assert false; return }
+        let job = b.next("pc", i * 100, "lease-$i", ",gpu:cycles,")? ?? { assert false; return }
         assert beat_code(mut b, "pc", job.lease, i * 100 + LEASE_TIME) == 409
     }
-    assert b.next("pc", 300, "late")? is .None
+    assert b.next("pc", 300, "late", ",gpu:cycles,")? is .None
     assert b.jobs[0].status == "failed"
-}
-
-test "a move is made once, the newest wins, and a late one is dropped" {
-    let c = Cues { list: [] }
-    c.ask("hop", 1000)
-    c.ask("wave", 1001)
-    assert c.take(1002) == .Some("wave")
-    assert c.take(1002) is .None
-    c.ask("hop", 1000)
-    assert c.take(1000 + CUE_TIME + 1) is .None
 }
 
 test "a file job waits for its tool and only its current lease can return a complete file" {
@@ -140,9 +130,9 @@ test "parallel upload accepts an early tail but not gaps, conflicting retries or
     assert d.done && d.file == first
 }
 
-test "a pipeline can overlap three file jobs without handing out an avatar or a fourth job" {
-    let b = paired([waiting_job(1, "gpu:cycles"), waiting_job(2, "hop"), waiting_job(3, "gpu:cycles"), waiting_job(4, "gpu:cycles"), waiting_job(5, "gpu:cycles")])
-    let tools = ",hop,gpu:cycles,"
+test "a pipeline can overlap three file jobs without handing out a fourth job" {
+    let b = paired([waiting_job(1, "gpu:cycles"), waiting_job(2, "gpu:metal"), waiting_job(3, "gpu:cycles"), waiting_job(4, "gpu:cycles"), waiting_job(5, "gpu:cycles")])
+    let tools = ",gpu:cycles,"
     let one = b.next("pc", 1001, "one", tools, true)? ?? { assert false; return }
     assert one.id == 1 && b.next("pc", 1001, "x", tools)? is .None
     assert b.waiting("pc", 1001, tools, true)
@@ -176,19 +166,6 @@ test "a growing encode stays private until its patched header and tail are compl
     assert d.done && d.file == data
 }
 
-test "a worker without avatar support skips clips without consuming attempts" {
-    let b = paired([waiting_job(1, "hop")])
-    let tools = ",gpu:probe,"
-    assert !b.waiting("pc", 1002, tools, true, .FilesOnly)
-    assert b.next("pc", 1002, "x", tools, true, .FilesOnly)? is .None
-    assert b.jobs[0].attempts == 0
-    assert b.waiting("pc", 1002, tools, true, .WithAvatar)
-    b.jobs.push(waiting_job(2, "gpu:probe"))
-    assert b.waiting("pc", 1002, tools, true, .FilesOnly)
-    let job = b.next("pc", 1002, "key", tools, true, .FilesOnly)? ?? { assert false; return }
-    assert job.id == 2
-}
-
 test "two paired computers work at once and each only gets jobs for its own tools" {
     let b = Book { devices: [], jobs: [waiting_job(1, "gpu:cycles"), waiting_job(2, "gpu:metal")] }
     let pc = b.hello("", 1000, "pc", LETTERS)?
@@ -214,8 +191,8 @@ fn busy(cpu: u32, gpu: u32, game: bool = false, battery: bool = false, memory: u
 fn pair_of(pc: Option<Load>, mac: Option<Load>, move jobs: Vec<Work>) -> Book fails { Refused } {
     let b = paired(move jobs)
     b.devices.push(Device { digest: digest("mac"), id: "BA98-7654-3210", created: 1000, approved: 1, last_seen: .None, state: .None, gpu: .None, offer: .None, load: .None, asked: .None })
-    b.asks("pc", 1000, ANY, true, .WithAvatar, pc)?
-    b.asks("mac", 1000, ANY, true, .WithAvatar, mac)?
+    b.asks("pc", 1000, ANY, true, pc)?
+    b.asks("mac", 1000, ANY, true, mac)?
     b
 }
 const ANY: str = ",gpu:any,"

@@ -1,8 +1,6 @@
 /worker-state/
 /target/
 /check/
-*.vrm
 .env*
 /.blood/
 /nanode/icon/*.lib
-/live/icon/*.lib

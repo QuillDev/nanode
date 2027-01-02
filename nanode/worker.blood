@@ -1,7 +1,7 @@
 /// Pairs with the queue, runs its jobs and returns the output.
 namespace nanode
 
-const MOST_MODEL: u64 = 67_108_864
+const MOST_TOOL: u64 = 67_108_864
 const BEAT: u64 = 15
 /// The queue takes a job back after 90 seconds without news.
 const LEASE: u64 = 80
@@ -22,9 +22,9 @@ enum Trouble { Refused { code: u16 }, Offline, Drawing, Quit }
 @derive(std.Json)
 struct Hello { paired: bool, id: Option<str> }
 @derive(std.Json)
-struct Job { id: i64, clip: str, frame: Option<i64>, lease: str }
+struct Job { id: i64, clip: str, lease: str }
 
-struct Worker { growing: bool = false, load: str = "", last: Option<nako.platform.SystemLoad> = .None, tools: str, origin: str, folder: str, secret: str, avatar: bool = false, beat: u64, renewed: u64 }
+struct Worker { growing: bool = false, load: str = "", last: Option<nako.platform.SystemLoad> = .None, tools: str, origin: str, folder: str, secret: str, beat: u64, renewed: u64 }
 
 fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000_000 }
 fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
@@ -51,12 +51,12 @@ fn Worker.measure(mut w: Worker, game: bool) needs { std.sys.Clock, nako.platfor
 fn Worker.request(w: Worker, method: http.Method, path: str, lease: str, gpu: str, offset: u64) -> http.ClientRequest fails { Trouble } {
     let r = http.ClientRequest.new(method, "${w.origin}/render/v1/$path")
         .with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 120_000, idle_ms: 60_000 })
-        .with_max_response_bytes(if path == "input" { BLOCK } else if path == "tools" { 16_384 } else { MOST_MODEL })
+        .with_max_response_bytes(if path == "input" { BLOCK } else if path == "tools" { 16_384 } else { MOST_TOOL })
     try {
         r = r.with_header("X-Render-Client", "1")?.with_header("Origin", w.origin)?.with_header("Sec-Fetch-Site", "same-origin")?
         if w.secret != "" { r = r.with_header("Cookie", "__Host-nanode=${w.secret}")? }
         if lease != "" { r = r.with_header("X-Lease", lease)? }
-        if path == "next" { r = r.with_header("X-GPU-Tools", w.tools)?.with_header("X-Pipeline", "3")?.with_header("X-Avatar", if w.avatar { "1" } else { "0" })?.with_header("X-Load", w.load)? }
+        if path == "next" { r = r.with_header("X-GPU-Tools", w.tools)?.with_header("X-Pipeline", "3")?.with_header("X-Load", w.load)? }
         if path == "input" || path == "output" { r = r.with_header("X-Offset", "$offset")? }
         if gpu != "" { r = r.with_header("X-Render-GPU", gpu)? }
         r
@@ -114,62 +114,25 @@ fn Worker.await_ready(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board
     }
 }
 
-@derive(std.Json)
-struct Scene { clip: str, frame: Option<i64> }
-
-fn Worker.scene(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) -> (Vec<u8>, str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
-    if !w.avatar { fail Trouble.Drawing }
-    let input = std.path.join(w.folder, "scene-${job.id}.vrm")
-    let output = "$input.out"
-    defer { for path in [input.clone(), "$input.json", output.clone(), "$output.gpu"] { std.sys.Fs.remove(path) ?? () } }
-    let model = w.ask(.Get, "model.vrm")?
-    std.sys.Fs.write(input, model) ?? fail Trouble.Drawing
-    std.sys.write_text("$input.json", std.json.encode(Scene { clip: job.clip.clone(), frame: job.frame })) ?? fail Trouble.Drawing
-    w.run_tool(board, job, input, output)?
-    (std.sys.Fs.read(output) ?? fail Trouble.Drawing, std.sys.Fs.read_text("$output.gpu") ?? "")
-}
-
 fn Worker.take(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job) needs { std.sys.Process, http.Client, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, http.HostLookup, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
     w.renewed = seconds()
     w.beat = seconds() + BEAT
-    let file = job.clip.starts_with("gpu:")
+    if !job.clip.starts_with("gpu:") { fail Trouble.Drawing }
     let accepted = board.with_mutex { mut b =>
-        if (b.busy && b.jobs.len() == 0) || (!file && b.jobs.len() > 0) { return false }
         for slot in b.jobs { if slot.id == job.id { return false } }
-        if file { b.jobs.push(Slot { id: job.id, phase: .Download, tool: job.clip[4..].clone() }) }
-        else { b.busy = true; b.title = "Rendering ${job.clip}"; b.line = "" }
+        b.jobs.push(Slot { id: job.id, phase: .Download, tool: job.clip[4..].clone() })
         true
     }
     if !accepted { fail Trouble.Offline }
-    defer board.with_mutex { mut b =>
-        if file { b.jobs.retain({ slot => slot.id != job.id }) } else { b.busy = false }
-    }
-    let (made, gpu) = try {
-        if file {
-            let near = w.origin.starts_with("http://127.0.0.1:")
-            try {
-                provide { http.Client.Reactor(transfer_pool(near)) } { w.file_job(board, job)? }
-            } catch { std.sys.IoError { .. } => fail Trouble.Drawing, _ => ? }
-            return
-        }
-        w.ready(board, job.lease)?
-        w.scene(board, job)?
+    defer board.with_mutex { mut b => b.jobs.retain({ slot => slot.id != job.id }) }
+    try {
+        provide { http.Client.Reactor(transfer_pool(w.origin.starts_with("http://127.0.0.1:"))) } { w.file_job(board, job)? }
     } catch {
-        Trouble.Drawing => {
+        std.sys.IoError { .. } | Trouble.Drawing => {
             let _: Option<Vec<u8>> = try w.ask(.Post, "fail", job.lease)
             fail Trouble.Drawing
         }
-        e => fail e,
-    }
-    let tries: u64 = 0
-    loop {
-        w.ready(board, job.lease)?
-        try { let _ = w.ask(.Post, "finish", job.lease, made.clone(), gpu)?; return } catch {
-            Trouble.Refused { code } => if code < 500 || tries >= 3 { fail Trouble.Refused { code: code } },
-            e => if tries >= 3 { fail e },
-        }
-        tries += 1
-        nap(2500)
+        _ => ?,
     }
 }
 

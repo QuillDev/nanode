@@ -107,7 +107,6 @@ pub fn Book.file_job(mut b: Book, secret: str, lease: str, now: i64, offset: u64
     if offset > MAX_FILE || len > BLOCK || len > MAX_FILE - offset { fail Refused { code: 413 } }
     b.seen(secret, "busy", now)?
     let job = b.held(lease)?
-    if !job.clip.starts_with("gpu:") { fail Refused { code: 409 } }
     if job.status != "done" { b.extend(lease, now)? }
     job
 }

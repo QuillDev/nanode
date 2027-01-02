@@ -1,7 +1,7 @@
-/// The avatar's renderer, a window that shows it live, and the render queue.
+/// The app that runs jobs, and the queue it takes them from.
 Workspace {
     members: [
-        "stage", "pairing", "live", "queue", "server", "nanode", "native/platform",
+        "pairing", "queue", "server", "nanode", "native/platform",
         "native/platform/window/*",
         "native/desktop", "native/window/host", "native/ui/kit/*", "native/ui/ui",
         "native/renderer/gfx", "native/renderer/paint", "native/renderer/recovery", "native/renderer/vulkan",

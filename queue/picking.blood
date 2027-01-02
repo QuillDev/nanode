@@ -21,9 +21,9 @@ pub fn Load.room(l: Load) -> i64 {
     room
 }
 
-/// Everything a computer can do, as one list: its tools, whether it overlaps file jobs, and whether it draws the avatar.
-fn offer(tools: str, pipeline: bool, support: Support) -> str {
-    "${if tools == "" { "," } else { tools }}${if pipeline { "pipeline," } else { "" }}${if support is .WithAvatar { "avatar," } else { "" }}"
+/// Everything a computer can do, as one list: its tools, and whether it overlaps jobs.
+fn offer(tools: str, pipeline: bool) -> str {
+    "${if tools == "" { "," } else { tools }}${if pipeline { "pipeline," } else { "" }}"
 }
 
 fn Work.live_on(j: Work, digest: str, now: i64) -> bool { j.status == "running" && (j.expires ?? 0) > now && j.runs_on(digest) }
@@ -32,10 +32,9 @@ fn Work.up_for_grabs(j: Work, now: i64) -> bool { j.status == "queued" || (j.sta
 /// Whether a computer has the tool and a free place for this job. Only its own jobs hold it back.
 fn Book.can_take(b: Book, digest: str, offer: str, job: Work, now: i64) -> bool {
     let active: u64 = 0
-    let drawing = false
-    for j in b.jobs { if j.live_on(digest, now) { active += 1; if !j.clip.starts_with("gpu:") { drawing = true } } }
-    if active >= 3 || (active > 0 && (!offer.contains(",pipeline,") || drawing)) { return false }
-    if job.clip.starts_with("gpu:") { offer.contains(",${job.clip},") } else { offer.contains(",avatar,") && active == 0 }
+    for j in b.jobs { if j.live_on(digest, now) { active += 1 } }
+    if active >= 3 || (active > 0 && !offer.contains(",pipeline,")) { return false }
+    offer.contains(",${job.clip},")
 }
 
 /// The room left on a computer, with each job it already has counting as a full load. Without a report it scores 0.
@@ -46,13 +45,13 @@ fn Book.room(b: Book, d: Device, now: i64) -> i64 {
 }
 
 /// The oldest job this computer should start now. It leaves a job to another computer that has more room and is also asking.
-fn Book.pick(b: Book, secret: str, now: i64, tools: str, pipeline: bool, support: Support) -> Option<i64> {
+fn Book.pick(b: Book, secret: str, now: i64, tools: str, pipeline: bool) -> Option<i64> {
     let me = digest(secret)
     let mine: i64 = if b.devices.find({ x => x.digest == me }) is .Some(d) { b.room(d, now) } else { 0 }
     let better = b.devices.filter({ x => x.digest != me && x.approved == 1 && (x.asked ?? 0) > now - ASKING && x.state != .Some("paused") && b.room(x, now) > mine })
     let first: Option<i64> = .None
     for j in b.jobs {
-        if !j.up_for_grabs(now) || !b.can_take(me, offer(tools, pipeline, support), j, now) { continue }
+        if !j.up_for_grabs(now) || !b.can_take(me, offer(tools, pipeline), j, now) { continue }
         if better.any({ x => b.can_take(x.digest, x.offer ?? "", j, now) }) { continue }
         if first is .None || j.id < (first ?? 0) { first = .Some(j.id) }
     }
@@ -60,13 +59,13 @@ fn Book.pick(b: Book, secret: str, now: i64, tools: str, pipeline: bool, support
 }
 
 /// Notes what a computer can do and how busy it is, as it starts waiting for work.
-pub fn Book.asks(mut b: Book, secret: str, now: i64, tools: str, pipeline: bool, support: Support, load: Option<Load>) fails { Refused } {
+pub fn Book.asks(mut b: Book, secret: str, now: i64, tools: str, pipeline: bool, load: Option<Load>) fails { Refused } {
     b.seen(secret, "next", now)?
     let d = digest(secret)
     for x in mut b.devices {
         if x.digest != d { continue }
         x.asked = .Some(now)
-        x.offer = .Some(offer(tools, pipeline, support))
+        x.offer = .Some(offer(tools, pipeline))
         x.load = if load is .Some(l) { .Some(std.json.encode(l)) } else { .None }
     }
 }

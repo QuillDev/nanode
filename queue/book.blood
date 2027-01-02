@@ -99,15 +99,15 @@ pub fn Book.seen(mut b: Book, secret: str, state: str, now: i64) fails { Refused
     fail Refused { code: 403 }
 }
 
-pub fn Book.waiting(b: Book, secret: str, now: i64, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> bool { b.pick(secret, now, tools, pipeline, support) is .Some(_) }
+pub fn Book.waiting(b: Book, secret: str, now: i64, tools: str = "", pipeline: bool = false) -> bool { b.pick(secret, now, tools, pipeline) is .Some(_) }
 
-/// Old clients hold one job. Pipeline clients may hold three file jobs, never concurrent avatar jobs. A job that expires three times has failed.
-pub fn Book.next(mut b: Book, secret: str, now: i64, lease: str, tools: str = "", pipeline: bool = false, support: Support = .WithAvatar) -> Option<Job> fails { Refused } {
+/// Old clients hold one job. Pipeline clients may hold three. A job that expires three times has failed.
+pub fn Book.next(mut b: Book, secret: str, now: i64, lease: str, tools: str = "", pipeline: bool = false) -> Option<Job> fails { Refused } {
     b.seen(secret, "next", now)?
     for j in mut b.jobs {
         if j.status == "running" && (j.expires ?? 0) <= now { j.status = if j.attempts >= 3 { "failed" } else { "queued" }; j.lease = .None }
     }
-    let id = b.pick(secret, now, tools, pipeline, support) ?? return .None
+    let id = b.pick(secret, now, tools, pipeline) ?? return .None
     for j in mut b.jobs {
         if j.id != id { continue }
         j.status = "running"
@@ -144,27 +144,4 @@ pub fn Book.give_up(mut b: Book, secret: str, lease: str, now: i64) fails { Refu
     b.seen(secret, "fail", now)?
     b.held(lease)?.live(now)?
     for j in mut b.jobs { if j.holds(lease) { j.status = "failed"; j.lease = .None } }
-}
-
-@derive(sql.Row)
-struct Cue { clip: str, created: i64 }
-/// Moves the live avatar hasn't made yet.
-pub struct Cues { list: Vec<Cue> }
-
-fn load_cues(tx: sql.Tx) -> Cues needs { sql.Db } fails { sql.Error } { Cues { list: tx.query_as<Cue>(sql"SELECT clip, created FROM cues ORDER BY id")? } }
-fn save_cues(tx: sql.Tx, cues: Cues) needs { sql.Db } fails { sql.Error } {
-    let _ = tx.exec(sql"DELETE FROM cues")?
-    for c in cues.list {
-        let (clip, created) = (c.clip.clone(), c.created)
-        let _ = tx.exec(sql"INSERT INTO cues (clip, created) VALUES ($clip, $created)")?
-    }
-}
-pub fn Cues.ask(mut c: Cues, clip: str, now: i64) {
-    c.list.clear()
-    c.list.push(Cue { clip: clip.clone(), created: now })
-}
-pub fn Cues.take(mut c: Cues, now: i64) -> Option<str> {
-    let last = c.list.pop() ?? return .None
-    c.list.clear()
-    if now - last.created <= CUE_TIME { .Some(last.clip.clone()) } else { .None }
 }

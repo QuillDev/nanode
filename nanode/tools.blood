@@ -68,13 +68,11 @@ fn resolve(root: str, name: str) -> Option<str> needs { std.sys.Fs } {
 fn Worker.discover(mut w: Worker) needs { std.sys.Fs } {
     w.tools = installed(w.folder)
     let root = std.path.join(w.folder, "tools")
-    w.avatar = std.sys.Fs.exists(manual(root, "avatar")) ?? false
     let key = publisher(root) ?? return
     let c = cached(root, key) ?? return
     for t in c.tools {
         if !(std.sys.Fs.exists(t.path(root)) ?? false) { continue }
-        if t.name == "avatar" { w.avatar = true }
-        else if !w.tools.contains(",gpu:${t.name},") { w.tools.push("gpu:${t.name},") }
+        if !w.tools.contains(",gpu:${t.name},") { w.tools.push("gpu:${t.name},") }
     }
 }
 
