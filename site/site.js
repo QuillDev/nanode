@@ -65,7 +65,6 @@ on("#login", "click", async () => {
 });
 on("#logout", "click", async () => {
   await post("logout");
-  // Drop every loaded render along with the session.
   location.reload();
 });
 on("#pair", "submit", async () => {
@@ -82,73 +81,24 @@ function describe({ state, idle, working }) {
   if (idle > 45) return ["Offline", ""];
   if (state === "paused") return ["Paused", "paused"];
   if (state === "fullscreen") return ["Paused for full screen", "paused"];
-  return working ? ["Rendering", "rendering"] : ["Ready", "ready"];
+  return working ? ["Running a job", "running"] : ["Ready", "ready"];
 }
 
-// Tiles live for the whole session, so polling never reloads a render or drops focus.
-const tiles = new Map();
-let picked = null;
-const inView = new IntersectionObserver((entries) => {
-  for (const { target, isIntersecting } of entries) {
-    if (!isIntersecting) continue;
-    inView.unobserve(target);
-    load(tiles.get(Number(target.dataset.id))).catch((error) => fail(error.message));
-  }
-});
-function load(tile) {
-  tile.media ??= (async () => {
-    const res = await fetch("/api/result/" + tile.job.id);
-    if (!res.ok) {
-      tile.media = null;
-      throw Error("Can't open that render.");
-    }
-    const url = URL.createObjectURL(await res.blob());
-    // Start clips partway in, where the pose says which one it is.
-    tile.button.prepend(view(tile.job, url + (tile.job.frame === null ? "#t=1.5" : "")));
-    return url;
-  })();
-  return tile.media;
-}
-function view(job, url) {
-  const media = document.createElement(job.frame === null ? "video" : "img");
-  if (job.frame === null) Object.assign(media, { muted: true, playsInline: true });
-  media.src = url;
-  return media;
-}
-async function show(tile) {
-  picked?.button.setAttribute("aria-pressed", "false");
-  picked = tile;
-  tile.button.setAttribute("aria-pressed", "true");
-  const media = view(tile.job, await load(tile));
-  if (picked !== tile) return;
-  if (tile.job.frame === null) Object.assign(media, { autoplay: true, loop: true });
-  $("figure").replaceChildren(media);
-}
-const labels = { queued: "Queued", running: "Rendering", failed: "Failed" };
-function place(job) {
-  let tile = tiles.get(job.id);
-  if (!tile) {
-    const li = document.createElement("li");
-    const button = document.createElement("button");
-    button.dataset.id = job.id;
-    button.append(document.createElement("span"));
-    li.append(button);
-    tile = { li, button };
-    tiles.set(job.id, tile);
-  }
-  const { button } = tile;
-  const name = job.clip[0].toUpperCase() + job.clip.slice(1);
-  tile.job = job;
-  if (button.dataset.status === job.status) return tile.li;
-  button.dataset.status = job.status;
-  button.disabled = job.status !== "done";
-  button.lastChild.textContent = labels[job.status] ? `${name} · ${labels[job.status]}` : name;
-  if (job.status === "done") inView.observe(button);
-  return tile.li;
+const labels = { queued: "Waiting", running: "Running", done: "Done", failed: "Failed" };
+function item({ id, clip, path, status }) {
+  const li = document.createElement("li");
+  const name = document.createElement("b");
+  const about = document.createElement("span");
+  const tool = clip.replace("gpu:", "");
+  name.textContent = path;
+  about.textContent = `#${id} · ${tool.startsWith("run-") ? "folder" : tool} · ${labels[status] ?? status}`;
+  li.dataset.status = status;
+  li.append(name, about);
+  return li;
 }
 
 const gpuName = ({ gpu, id }) =>
-  gpu?.match(/(?:GeForce |Radeon |Intel\(R\) )[^,(]+/)?.[0].trim() ?? id;
+  gpu?.match(/(?:GeForce |Radeon |Intel\(R\) |Apple )[^,(]+/)?.[0].trim() ?? id;
 let listed = "";
 function list(computers) {
   const rows = computers.map((c) => [c.id, `${gpuName(c)} · ${describe(c)[0]}`]);
@@ -175,8 +125,7 @@ function list(computers) {
 }
 
 let adding = false;
-let shown = "",
-  newest = null;
+let shown = "";
 async function refresh() {
   const res = await fetch("/api/state");
   if (!res.ok && res.status !== 401) throw Error("Can't reach the queue.");
@@ -197,31 +146,16 @@ async function refresh() {
   list(computers);
   const states = computers.map(describe);
   const [text, tone] =
-    states.find(([, t]) => t === "rendering") ?? states.find(([, t]) => t === "ready") ?? states[0];
+    states.find(([, t]) => t === "running") ?? states.find(([, t]) => t === "ready") ?? states[0];
   $("#state").textContent = computers.length > 1 ? `${text} · ${computers.length} computers` : text;
   $("summary i").className = tone;
 
   const next = JSON.stringify(jobs);
   if (next === shown) return;
   shown = next;
-  const rows = jobs.map(place);
-  if (rows.some((li, i) => $("ul").children[i] !== li)) $("ul").replaceChildren(...rows);
-  const done = jobs.find((job) => job.status === "done");
-  $("figure").hidden = !done;
-  // Follow new renders as they land, unless an older one is picked.
-  if (done && done.id !== newest) {
-    const follow = !picked || picked.job.id === newest;
-    newest = done.id;
-    if (follow) await show(tiles.get(done.id));
-  }
+  $("ul").replaceChildren(...jobs.map(item));
 }
 
-$("ul").addEventListener("click", (e) => {
-  const id = e.target.closest("button")?.dataset.id;
-  if (!id) return;
-  fail();
-  show(tiles.get(Number(id))).catch((error) => fail(error.message));
-});
 document.addEventListener("click", (e) => {
   if (!$("details").contains(e.target)) $("details").open = false;
 });

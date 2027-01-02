@@ -5,7 +5,6 @@ Package {
     entry: "server.main"
     deps: [
         Dep { name: "queue", caps: [.Clock, .Fs, .Random, .Stdio] }
-        Dep { name: "stage", allow_ffi: true }
         Dep { name: "cbor", source: .Blood, caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

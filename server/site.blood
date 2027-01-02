@@ -1,18 +1,19 @@
-/// The renderer's API under /render/v1 and the owner's page under /.
+/// The computers' API under /render/v1 and the owner's page under /.
 namespace server
 
 const HOLD: i64 = 8
-const MOST_RENDER: u64 = 16_777_216
+/// The largest request, one block of a finished file.
+const MOST_BODY: u64 = 4_194_304
 const MOST_JSON: u64 = 16_384
-const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 @derive(Copy, Eq)
 enum Route {
-    Hello, Tools, Tool, Input, Output, Next, Busy, Paused, Fullscreen, Finish, Fail, Model, Cue,
+    Hello, Tools, Tool, Input, Output, Next, Busy, Paused, Fullscreen, Fail,
     Page, Script, Icon,
-    LoginOptions, Login, RegisterOptions, Register, Logout, State, Result, Pair, Unpair,
+    LoginOptions, Login, RegisterOptions, Register, Logout, State, Pair, Unpair,
 }
-const ROUTES: [(http.Method, str, Route); 25] = [
+const ROUTES: [(http.Method, str, Route); 21] = [
     (.Post, "/render/v1/hello", .Hello),
     (.Post, "/render/v1/tools", .Tools),
     (.Post, "/render/v1/tool", .Tool),
@@ -22,10 +23,7 @@ const ROUTES: [(http.Method, str, Route); 25] = [
     (.Post, "/render/v1/busy", .Busy),
     (.Post, "/render/v1/paused", .Paused),
     (.Post, "/render/v1/fullscreen", .Fullscreen),
-    (.Post, "/render/v1/finish", .Finish),
     (.Post, "/render/v1/fail", .Fail),
-    (.Get, "/render/v1/model.vrm", .Model),
-    (.Post, "/api/cue", .Cue),
     (.Get, "/", .Page),
     (.Get, "/site.js", .Script),
     (.Get, "/icon.png", .Icon),
@@ -35,19 +33,18 @@ const ROUTES: [(http.Method, str, Route); 25] = [
     (.Post, "/api/register", .Register),
     (.Post, "/api/logout", .Logout),
     (.Get, "/api/state", .State),
-    (.Get, "/api/result/{id}", .Result),
     (.Post, "/api/pair", .Pair),
     (.Post, "/api/unpair", .Unpair),
 ]
-fn Route.renders(r: Route) -> bool { r is .Hello | .Tools | .Tool | .Input | .Output | .Next | .Busy | .Paused | .Fullscreen | .Finish | .Fail | .Model | .Cue }
-fn Route.owner(r: Route) -> bool { r is .State | .Result | .Pair | .Unpair }
-fn Route.limit(r: Route) -> u64 { if r == .Output { 4_194_304 } else if r == .Finish { MOST_RENDER } else if r.renders() { 0 } else { MOST_JSON } }
+fn Route.renders(r: Route) -> bool { r is .Hello | .Tools | .Tool | .Input | .Output | .Next | .Busy | .Paused | .Fullscreen | .Fail }
+fn Route.owner(r: Route) -> bool { r is .State | .Pair | .Unpair }
+fn Route.limit(r: Route) -> u64 { if r == .Output { MOST_BODY } else if r.renders() { 0 } else { MOST_JSON } }
 
-pub struct Files { pub origin: str, pub host: str, pub page: str, pub script: str, pub icon: Vec<u8>, pub model: Vec<u8> }
-/// A renderer waiting for work.
-struct Held { support: queue.Support, request: u64, secret: str, tools: str, pipeline: bool, until: i64 }
-fn held(req: http.Request, files: Files, request: u64, now: i64) -> Held {
-    Held { support: if files.model.len() > 0 && req.header("X-Avatar") != .Some("0") { .WithAvatar } else { .FilesOnly }, request: request, pipeline: req.header("X-Pipeline") == .Some("3"), tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now + HOLD }
+pub struct Files { pub origin: str, pub host: str, pub page: str, pub script: str, pub icon: Vec<u8> }
+/// A computer waiting for work.
+struct Held { request: u64, secret: str, tools: str, pipeline: bool, until: i64 }
+fn held(req: http.Request, request: u64, now: i64) -> Held {
+    Held { request: request, pipeline: req.header("X-Pipeline") == .Some("3"), tools: req.header("X-GPU-Tools") ?? "", secret: cookie(req, "__Host-nanode"), until: now + HOLD }
 }
 pub struct Live { ceremonies: Ceremonies, held: Vec<Held> }
 pub fn Live.new() -> Live { Live { ceremonies: Ceremonies { list: [] }, held: [] } }
@@ -89,7 +86,6 @@ fn check(route: Route, req: http.Request, files: Files, owner: (str) -> bool fai
     if req.header("Transfer-Encoding").is_some() || size > route.limit() { return 413 }
     if route.owner() && !owner(cookie(req, "__Host-session"))? { return 401 }
     if route.renders() && route != .Hello && !computer(cookie(req, "__Host-nanode"))? { return 403 }
-    if route == .Finish && size == 0 { return 400 }
     200
 }
 
@@ -100,12 +96,6 @@ fn lease_of(req: http.Request) -> str fails { queue.Refused } {
     if lease.len() != 48 { fail queue.Refused { code: 400 } }
     lease
 }
-fn gpu_of(req: http.Request) -> str {
-    let out = ""
-    for c in (req.header("X-Render-GPU") ?? "").chars() { if c >= ' ' && c <= '~' && out.len() < 96 { out.push_scalar(c) } }
-    out
-}
-
 /// The published file a computer asked for, or none when its hash isn't one.
 fn tool_file(route: Route, req: http.Request) -> Option<str> {
     if route == .Tools { return .Some("tools/catalog") }
@@ -125,7 +115,7 @@ fn part_of(req: http.Request) -> Part fails { queue.Refused } {
     }
 }
 
-fn render(route: Route, req: http.Request, files: Files) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error, std.os.Errno, queue.Refused, std.sys.IoError } {
+fn render(route: Route, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error, std.os.Errno, queue.Refused, std.sys.IoError } {
     let secret = cookie(req, "__Host-nanode")
     let lease = lease_of(req)?
     match route {
@@ -146,9 +136,6 @@ fn render(route: Route, req: http.Request, files: Files) -> http.Response needs 
             let data = queue.transfer(secret, lease, now(), part.offset, route == .Output, req.body_bytes(), part.total, part.version)?
             return http.Response.bytes(200, data).with_content_type("application/octet-stream").with_header("X-Growing-Upload", "1")
         }
-        .Model => return http.Response.bytes(200, files.model.clone()).with_content_type("application/octet-stream"),
-        .Cue => return http.Response.json(200, queue.take_cue(now())?),
-        .Finish => queue.finish(secret, lease, req.body_bytes().to_vec(), gpu_of(req), now())?,
         .Fail => queue.give_up(secret, lease, now())?,
         .Paused => queue.beat(secret, .Paused, lease, now())?,
         .Fullscreen => queue.beat(secret, .Fullscreen, lease, now())?,
@@ -165,11 +152,6 @@ fn page(route: Route, req: http.Request, files: Files, live: std.sync.Shared<std
         .Script => return http.Response.text(200, files.script.clone()).with_content_type("text/javascript; charset=utf-8"),
         .Icon => return http.Response.bytes(200, files.icon.clone()).with_content_type("image/png"),
         .State => return http.Response.json(200, queue.overview(now())?),
-        .Result => {
-            let id = std.num.parse_i64(req.param(0) ?? "") ?? return plain(404)
-            let made = queue.result(id)? ?? return plain(404)
-            return http.Response.bytes(200, made.result.clone()).with_content_type(if made.frame is .None { "video/mp4" } else { "image/png" })
-        }
         _ => {}
     }
     let session = cookie(req, "__Host-session")
@@ -232,15 +214,15 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         if meta.match_status != 200 { return .Reply(plain(404)) }
         let route = ROUTES[meta.route_id.to_u64()].2
         if route == .Next {
-            let h = held(req, files, meta.request_id, now())
-            try { queue.asks(h.secret, now(), h.tools, h.pipeline, h.support, queue.read_load(req.header("X-Load") ?? ""))? } catch {
+            let h = held(req, meta.request_id, now())
+            try { queue.asks(h.secret, now(), h.tools, h.pipeline, queue.read_load(req.header("X-Load") ?? ""))? } catch {
                 queue.Refused { code } => return .Reply(plain(code)),
                 _ => return .Reply(plain(500)),
             }
             live.with_mutex { mut l => l.held.push(h.clone()) }
             return .Pull { head: http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok() }
         }
-        .Reply(try { if route.renders() { render(route, req, files)? } else { page(route, req, files, live)? } } catch {
+        .Reply(try { if route.renders() { render(route, req)? } else { page(route, req, files, live)? } } catch {
             queue.Refused { code } => plain(code),
             Refused { why } => http.Response.json(400, Problem { error: why.clone() }),
             _ => { std.sys.Stdio.eprintln("${ROUTES[meta.route_id.to_u64()].1} failed"); plain(500) }
@@ -263,8 +245,8 @@ pub layer Web(files: Files, live: std.sync.Shared<std.sync.Mutex<Live>>): http.E
         try {
             // The 200 has already gone out, so an unpaired computer hears "no work" now and 403 when it asks again.
             if !queue.approved(h.secret)? { out.push_str("null"); return .Done }
-            if !queue.waiting(h.secret, now(), h.tools, h.pipeline, h.support)? && now() < h.until { return .Wait }
-            out.push_str(std.json.encode(queue.next(h.secret, now(), h.tools, h.pipeline, h.support)?))
+            if !queue.waiting(h.secret, now(), h.tools, h.pipeline)? && now() < h.until { return .Wait }
+            out.push_str(std.json.encode(queue.next(h.secret, now(), h.tools, h.pipeline)?))
             .Done
         } catch { _ => .Abort }
     }

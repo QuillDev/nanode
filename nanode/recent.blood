@@ -19,7 +19,7 @@ fn recent(folder: str) -> Vec<Past> needs { std.sys.Fs } { read_recent(std.sys.F
 fn Board.begin(mut b: Board, id: i64, clip: str) {
     b.recent.retain({ p => p.id != id })
     if b.recent.len() >= KEPT { b.recent = b.recent.slice(b.recent.len() + 1 - KEPT, b.recent.len()) }
-    b.recent.push(Past { id, name: "", tool: if clip.starts_with("gpu:") { clip[4..].clone() } else { clip.clone() } })
+    b.recent.push(Past { id, name: "", tool: clip.replace("gpu:", "") })
 }
 fn Board.named(mut b: Board, id: i64, name: str) { for p in mut b.recent { if p.id == id { p.name = name.clone() } } }
 /// Says what went wrong before the job ends.

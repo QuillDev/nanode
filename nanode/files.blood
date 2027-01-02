@@ -11,7 +11,7 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
     for e in entries {
         if e.kind != .File || !e.name.ends_with(suffix()) { continue }
         let name = e.name[0..e.name.len() - suffix().len()].clone()
-        if name == "avatar" || !custom(name) { continue }
+        if !custom(name) { continue }
         if tools.len() < 2000 { tools.push("gpu:$name,") }
     }
     tools
@@ -19,7 +19,7 @@ fn installed(folder: str) -> str needs { std.sys.Fs } {
 
 /// Start directly, without cmd.exe. Suspend the same child while paused.
 fn Worker.run_tool(mut w: Worker, board: std.sync.Shared<std.sync.Mutex<Board>>, job: Job, input: str, output: str) needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, nako.platform.Win, nako.platform.ProcessApi } fails { Trouble } {
-    let name = if job.clip.starts_with("gpu:") { job.clip[4..].clone() } else { "avatar" }
+    let name = job.clip[4..].clone()
     let av1 = name == "av1-1080p"
     let cycles = name == "cycles" || name == "cycles-bake"
     let root = std.path.join(w.folder, "tools")
