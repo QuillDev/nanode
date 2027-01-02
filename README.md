@@ -32,7 +32,7 @@ blood pkg fetch
 blood build nanode --release -o target/nanode
 ```
 
-It has no window yet, so no GPU limits either. The pairing ID and what it is doing go to standard error. It keeps its data in `~/nanode`. Put `Blender.app` in `~/nanode/tools/blender` for the two Cycles jobs, which use Metal there. Custom tools go in `~/nanode/tools/custom/name` with no file extension. The queue login is a plain file there, not encrypted as on Windows.
+It has no window yet, so no GPU limits either. The pairing ID and what it is doing go to standard error. It keeps its data in `~/nanode`. Put `Blender.app` in `~/nanode/tools/blender` for the two Cycles jobs, which use Metal there, and an FFmpeg with libsvtav1 and VideoToolbox at `~/nanode/tools/ffmpeg` for AV1. Avatar jobs need that FFmpeg, `libMoltenVK.dylib` in `~/nanode/tools`, and `blood build stage --release -o avatar` in `~/nanode/tools/custom`. Custom tools go in `~/nanode/tools/custom/name` with no file extension. The queue login is a plain file there, not encrypted as on Windows.
 
 ## Run the queue
 
@@ -57,7 +57,7 @@ On the queue host, run `target/nanode gpu av1-1080p /path/episode.mkv` or `targe
 
 Open Settings in the window to see the card's use over the last ten minutes, with nanode's part of it, and to set targets for the total: one while an app fills the screen (80% at first) and one for the rest of the time (no limit). Nanode suspends and resumes its tool so the average stays at the target. If other apps come within 5 points of it, the tool waits until they drop 15 below. Targets are saved in `targets.json` in nanode's folder. Manual pause also suspends the tool in memory, and both resume the same process. Quitting still ends it.
 
-On the paired PC, put a CUDA and NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\tools\ffmpeg.exe` and unpack portable Blender under `tools\blender` so it contains `blender.exe`. The worker checks available tools between jobs. AV1 uses CUDA decode and scaling, then NVENC p4 to return a 10-bit 1080p MKV, copying the other tracks. Cycles returns a PNG of the saved frame using OptiX, or Metal on a Mac, without compositing or sequencing. Only submit trusted, packed scenes.
+On the paired PC, put a CUDA and NVENC-enabled FFmpeg at `%LOCALAPPDATA%\nanode\tools\ffmpeg.exe` and unpack portable Blender under `tools\blender` so it contains `blender.exe`. The worker checks available tools between jobs. AV1 uses CUDA decode and scaling, then NVENC p4 to return a 10-bit 1080p MKV, copying the other tracks. A Mac decodes with VideoToolbox and encodes with SVT-AV1 on the processor. Cycles returns a PNG of the saved frame using OptiX, or Metal on a Mac, without compositing or sequencing. Only submit trusted, packed scenes.
 
 `target/nanode gpu cycles-bake /path/packed.blend` bakes direct and indirect diffuse lighting with the scene's sample count. Supply meshes `near` and `far`, each with a `Light` UV layer and an image node in every material for its 2048 × 2048 float target (`light-near` or `light-far`). The result is a ZIP containing `near.exr` and `far.exr` in full 32-bit float precision.
 

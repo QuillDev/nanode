@@ -4,8 +4,8 @@ namespace stage
 pub shareable extern service Native {
     @target(os: "windows") fn load_library(name: std.ffi.CStr, file: u64, flags: u32) -> u64 = "LoadLibraryExA";
     @target(os: "windows") fn get_proc_address(library: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
-    @target(os: "linux") fn dlopen(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
-    @target(os: "linux") fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    @target(os: "linux", os: "macos") fn dlopen(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    @target(os: "linux", os: "macos") fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym";
     fn calloc(count: u64, size: u64) -> u64 = "calloc";
     fn put_bytes(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
     fn put_words(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
@@ -18,7 +18,8 @@ pub shareable extern service Native {
 }
 
 /// Calls a C function. On 64-bit Windows and Linux every integer and pointer argument takes one 64-bit
-/// slot and the caller cleans up, so spare arguments are ignored and one signature fits them all.
+/// slot and the caller cleans up, so spare arguments are ignored and one signature fits them all. Apple packs
+/// the ones after the eighth by size, which comes out the same when 32-bit ones there are followed by a pointer.
 fn call(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> i32 needs { Native } {
     Native.invoke(f, a, b, c, d, e, g, h, i, j, k, l, m)
 }
@@ -31,6 +32,10 @@ fn vulkan() -> u64 needs { Native } {
         if library == 0 { 0 } else { Native.get_proc_address(library, c"vkGetInstanceProcAddr") }
     } else if std.os.target() is .Linux {
         let library = Native.dlopen(c"libvulkan.so.1", 2)
+        if library == 0 { 0 } else { Native.dlsym(library, c"vkGetInstanceProcAddr") }
+    } else if std.os.target() is .MacOs {
+        // MoltenVK runs Vulkan on Metal. This program is in tools/custom.
+        let library = Native.dlopen(c"@executable_path/../libMoltenVK.dylib", 2)
         if library == 0 { 0 } else { Native.dlsym(library, c"vkGetInstanceProcAddr") }
     } else { 0 }
 }
