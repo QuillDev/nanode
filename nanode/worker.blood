@@ -220,6 +220,7 @@ pub fn work(origin: str, folder: str, board: std.sync.Shared<std.sync.Mutex<Boar
             Trouble.Refused { code: 403 } => { paired = false; if primary { board.with_mutex { mut b => b.paired = false } } else { wait(board, 2) } }
             Trouble.Refused { code: 429 } => { say(board, "Queue busy", "Trying again soon"); wait(board, 30) }
             Trouble.Drawing => { say(board, "Job failed", "Trying again soon"); wait(board, 30) }
+            Trouble.Refused { code } => { say(board, "Queue error $code", "Trying again soon"); wait(board, 5) }
             _ => { say(board, "Offline", "Reconnecting…"); wait(board, 5) }
         }
     }
